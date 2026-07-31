@@ -276,15 +276,91 @@
     background: var(--panel);
     border: 1px dashed var(--border);
   }
+
+  .tabs {
+    display: flex;
+    background: #1c1c1c;
+    padding: 0 24px;
+    gap: 4px;
+  }
+  .tabs button {
+    background: transparent;
+    color: #ccc;
+    border: none;
+    border-bottom: 3px solid transparent;
+    padding: 10px 18px;
+    font-family: inherit;
+    font-size: 0.95rem;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  .tabs button:hover { color: #fff; }
+  .tabs button.active {
+    color: #fff;
+    border-bottom-color: var(--accent);
+  }
+
+  .coin-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+  }
+  .coin-card.owned { background: #eef6ea; border-color: #a4c493; }
+  .coin-card img {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    object-fit: contain;
+    background: #f8f6ef;
+    border: 1px solid var(--border);
+  }
+  .coin-card .no-image {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    background: radial-gradient(circle, #f0ece0, #d8d3c4);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+    font-size: 0.85rem;
+    cursor: pointer;
+    border: 1px solid var(--border);
+  }
+  .coin-card .no-image:hover { background: radial-gradient(circle, #e8e2d0, #c8c3b0); }
+  .coin-card h3 { margin: 8px 0 2px; font-size: 1rem; }
+  .coin-card .denom { color: var(--accent); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.5px; }
+  .coin-card .spec { color: var(--muted); font-size: 0.8rem; margin-top: 4px; line-height: 1.35; }
+  .coin-card .variety-badge {
+    display: inline-block;
+    font-size: 0.7rem;
+    padding: 2px 6px;
+    background: var(--border);
+    color: var(--ink);
+    border-radius: 2px;
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .coin-card .variety-badge.sms { background: #d4b483; color: #3a2c14; }
+
+  #coins-view { display: none; }
+  body.tab-coins #coins-view { display: block; }
+  body.tab-coins #comics-view { display: none; }
 </style>
 </head>
 <body>
 <header>
-  <h1>December 1967 Comics</h1>
-  <p>Cover-dated December 1967 &mdash; searchable archive</p>
+  <h1>December 1967 Archive</h1>
+  <p>Comics and coins from that month &mdash; searchable, ownership-tracked</p>
 </header>
 
-<div class="layout">
+<nav class="tabs">
+  <button data-tab="comics" class="active">Comics</button>
+  <button data-tab="coins">Coins</button>
+</nav>
+
+<div id="comics-view" class="layout">
   <aside>
     <h2>Publishers</h2>
     <ul class="pub-list" id="pub-list">
@@ -305,6 +381,35 @@
     </div>
     <div id="results" class="grid"></div>
     <div id="empty" class="empty" style="display:none">No comics yet. Data will appear as it's added to the database.</div>
+  </main>
+</div>
+
+<div id="coins-view" class="layout">
+  <aside>
+    <h2>Denominations</h2>
+    <ul class="pub-list" id="coin-denom-list">
+      <li class="active" data-denom="">All <span class="count" id="coin-total-count">0</span></li>
+    </ul>
+    <h2 style="margin-top:20px">Variety</h2>
+    <ul class="pub-list" id="coin-variety-list">
+      <li class="active" data-variety="">All</li>
+      <li data-variety="Business Strike">Business Strike</li>
+      <li data-variety="SMS">SMS</li>
+    </ul>
+  </aside>
+
+  <main>
+    <div class="filter-row">
+      <label><input type="radio" name="coin-owned-filter" value="" checked /> All</label>
+      <label><input type="radio" name="coin-owned-filter" value="1" /> Owned only</label>
+      <label><input type="radio" name="coin-owned-filter" value="0" /> Missing only</label>
+      <button id="coin-refresh-owned" class="ebay-btn" style="margin-left:12px" title="Refresh eBay values for owned coins">
+        Refresh owned values
+      </button>
+      <span class="stats" id="coin-stats"></span>
+    </div>
+    <div id="coin-results" class="grid"></div>
+    <div id="coin-empty" class="empty" style="display:none">No coins matching that filter.</div>
   </main>
 </div>
 
@@ -384,12 +489,12 @@
            ` <span class="${ageClass}">(${c.value_updated}, n=${c.value_count})</span></span>${refreshBtn}`;
   }
 
-  async function refreshValue(comicId, card) {
+  async function refreshValue(refreshUrl, card) {
     const row = card.querySelector('.value-row');
     const btn = row.querySelector('.refresh');
     if (btn) { btn.disabled = true; btn.textContent = '…'; }
     try {
-      const r = await fetch(`/api/comics/${comicId}/refresh-value`, {method: 'POST'});
+      const r = await fetch(refreshUrl, {method: 'POST'});
       const j = await r.json();
       if (!r.ok) {
         row.innerHTML = `<span class="stale">Error: ${j.error || 'failed'}</span>` +
@@ -405,7 +510,7 @@
                       '<button class="refresh" title="Retry">↻</button>';
     }
     const newBtn = row.querySelector('.refresh');
-    if (newBtn) newBtn.addEventListener('click', () => refreshValue(comicId, card));
+    if (newBtn) newBtn.addEventListener('click', () => refreshValue(refreshUrl, card));
   }
 
   function formatPrice(l) {
@@ -425,13 +530,13 @@
             <div class="breakdown">${price} + ${ship}</div>`;
   }
 
-  async function openEbayModal(comic) {
-    ebayTitle.textContent = `${comic.title} #${comic.issue_number}`;
-    ebaySub.textContent = `${comic.publisher} · ${comic.cover_date || ""}`;
+  async function openEbayModal(opts) {
+    ebayTitle.textContent = opts.title;
+    ebaySub.textContent = opts.sub;
     ebayBody.innerHTML = '<div class="loading">Searching eBay…</div>';
     ebayModal.classList.add("open");
     try {
-      const r = await fetch(`/api/comics/${comic.id}/ebay`);
+      const r = await fetch(opts.url);
       const j = await r.json();
       if (!r.ok) {
         ebayBody.innerHTML = `<div class="err">${j.error || 'Search failed'}</div>`;
@@ -480,13 +585,13 @@
 
   function selectPublisher(pub, el) {
     currentPublisher = pub;
-    document.querySelectorAll(".pub-list li").forEach(li => li.classList.remove("active"));
+    document.querySelectorAll("#pub-list li").forEach(li => li.classList.remove("active"));
     el.classList.add("active");
     saveState();
     loadComics();
   }
 
-  document.querySelector(".pub-list li[data-pub='']").onclick = function() {
+  document.querySelector("#pub-list li[data-pub='']").onclick = function() {
     selectPublisher("", this);
   };
 
@@ -545,12 +650,17 @@
       });
       const ebayBtn = card.querySelector('.ebay-btn');
       ebayBtn.addEventListener('click', () => {
-        openEbayModal(c);
+        openEbayModal({
+          title: `${c.title} #${c.issue_number}`,
+          sub: `${c.publisher} · ${c.cover_date || ""}`,
+          url: `/api/comics/${c.id}/ebay`,
+        });
       });
 
       const refreshBtn = card.querySelector('.value-row .refresh');
       if (refreshBtn) {
-        refreshBtn.addEventListener('click', () => refreshValue(c.id, card));
+        refreshBtn.addEventListener('click',
+          () => refreshValue(`/api/comics/${c.id}/refresh-value`, card));
       }
 
       const cb = card.querySelector('.own-row input[type=checkbox]');
@@ -619,18 +729,253 @@
   }, {passive: true});
   window.addEventListener("beforeunload", saveState);
 
+  // ==============================================================
+  // Coins tab
+  // ==============================================================
+
+  let currentTab = initialState.tab || 'comics';
+  let currentCoinDenom = initialState.coinDenom || '';
+  let currentCoinVariety = initialState.coinVariety || '';
+  let currentCoinOwned = initialState.coinOwned || '';
+
+  // Extend saveState to persist coin filters + active tab
+  const _origSaveState = saveState;
+  saveState = function () {
+    localStorage.setItem(STATE_KEY, JSON.stringify({
+      publisher: currentPublisher,
+      query: currentQuery,
+      owned: currentOwned,
+      scrollY: window.scrollY,
+      tab: currentTab,
+      coinDenom: currentCoinDenom,
+      coinVariety: currentCoinVariety,
+      coinOwned: currentCoinOwned,
+    }));
+  };
+
+  function setTab(tab) {
+    currentTab = tab;
+    document.body.classList.toggle('tab-coins', tab === 'coins');
+    document.querySelectorAll('.tabs button').forEach(b => {
+      b.classList.toggle('active', b.dataset.tab === tab);
+    });
+    saveState();
+    if (tab === 'coins') loadCoins();
+  }
+  document.querySelectorAll('.tabs button').forEach(b => {
+    b.addEventListener('click', () => setTab(b.dataset.tab));
+  });
+
+  async function loadCoinStats() {
+    const r = await fetch('/api/coins/stats');
+    const s = await r.json();
+    document.getElementById('coin-stats').textContent = `${s.owned} / ${s.total} owned`;
+  }
+
+  async function loadCoinDenominations() {
+    const r = await fetch('/api/coins/denominations');
+    const data = await r.json();
+    const list = document.getElementById('coin-denom-list');
+    list.querySelectorAll("li:not([data-denom=''])").forEach(el => el.remove());
+    let total = 0;
+    for (const d of data) {
+      total += d.count;
+      const li = document.createElement('li');
+      li.dataset.denom = d.denomination;
+      li.innerHTML = `${d.denomination} <span class="count">${d.count}</span>`;
+      li.onclick = () => selectCoinDenom(d.denomination, li);
+      list.appendChild(li);
+    }
+    document.getElementById('coin-total-count').textContent = total;
+    // Restore persisted active denom
+    const active = document.querySelector(
+      `#coin-denom-list li[data-denom="${CSS.escape(currentCoinDenom)}"]`
+    );
+    if (active) {
+      document.querySelectorAll('#coin-denom-list li').forEach(li => li.classList.remove('active'));
+      active.classList.add('active');
+    }
+  }
+
+  function selectCoinDenom(denom, el) {
+    currentCoinDenom = denom;
+    document.querySelectorAll('#coin-denom-list li').forEach(li => li.classList.remove('active'));
+    el.classList.add('active');
+    saveState();
+    loadCoins();
+  }
+
+  document.querySelector("#coin-denom-list li[data-denom='']").onclick = function () {
+    selectCoinDenom('', this);
+  };
+
+  document.querySelectorAll('#coin-variety-list li').forEach(li => {
+    if (li.dataset.variety === currentCoinVariety) {
+      document.querySelectorAll('#coin-variety-list li').forEach(x => x.classList.remove('active'));
+      li.classList.add('active');
+    }
+    li.addEventListener('click', () => {
+      currentCoinVariety = li.dataset.variety;
+      document.querySelectorAll('#coin-variety-list li').forEach(x => x.classList.remove('active'));
+      li.classList.add('active');
+      saveState();
+      loadCoins();
+    });
+  });
+
+  document.querySelectorAll('input[name="coin-owned-filter"]').forEach(el => {
+    if (el.value === currentCoinOwned) el.checked = true;
+    el.addEventListener('change', () => {
+      if (el.checked) currentCoinOwned = el.value;
+      saveState();
+      loadCoins();
+    });
+  });
+
+  async function loadCoins() {
+    const params = new URLSearchParams();
+    if (currentCoinDenom) params.set('denomination', currentCoinDenom);
+    if (currentCoinVariety) params.set('variety', currentCoinVariety);
+    if (currentCoinOwned) params.set('owned', currentCoinOwned);
+    const r = await fetch('/api/coins?' + params.toString());
+    const data = await r.json();
+    const grid = document.getElementById('coin-results');
+    const empty = document.getElementById('coin-empty');
+    grid.innerHTML = '';
+    if (data.length === 0) { empty.style.display = 'block'; return; }
+    empty.style.display = 'none';
+    for (const coin of data) grid.appendChild(renderCoinCard(coin));
+  }
+
+  function renderCoinCard(coin) {
+    const card = document.createElement('div');
+    card.className = 'coin-card' + (coin.owned ? ' owned' : '');
+    card.dataset.id = coin.id;
+
+    const imgHtml = coin.image
+      ? `<div class="cover-wrap">
+           <img src="/coin-images/${coin.image}?v=${Date.now()}" alt="${coin.denomination}" />
+           <span class="replace">replace</span>
+         </div>`
+      : `<div class="no-image">click to add image</div>`;
+
+    const badge = coin.variety === 'SMS'
+      ? '<span class="variety-badge sms">SMS</span>'
+      : '<span class="variety-badge">Business</span>';
+
+    const spec = [
+      coin.composition,
+      (coin.weight_g != null ? coin.weight_g + ' g' : null),
+      (coin.diameter_mm != null ? coin.diameter_mm + ' mm' : null),
+      (coin.edge || null),
+    ].filter(Boolean).join(' · ');
+
+    card.innerHTML = `
+      ${imgHtml}
+      <input type="file" class="file-input" accept="image/*" />
+      <div class="denom">${coin.denomination}${badge}</div>
+      <h3>${coin.year} ${coin.design}</h3>
+      <div class="spec">${spec}</div>
+      <label class="own-row">
+        <input type="checkbox" ${coin.owned ? 'checked' : ''} />
+        <span>${coin.owned ? 'In collection' : 'Mark as owned'}</span>
+      </label>
+      <div class="value-row">${formatValueRow(coin)}</div>
+      <button class="ebay-btn">Search eBay</button>
+    `;
+
+    // Image upload
+    const fileInput = card.querySelector('.file-input');
+    const imgTrigger = card.querySelector('.no-image, .cover-wrap');
+    imgTrigger.addEventListener('click', (e) => {
+      if (e.target.classList.contains('replace') || e.target.classList.contains('no-image')) {
+        fileInput.click();
+      }
+    });
+    fileInput.addEventListener('change', async () => {
+      if (!fileInput.files[0]) return;
+      const fd = new FormData();
+      fd.append('file', fileInput.files[0]);
+      const resp = await fetch(`/api/coins/${coin.id}/image`, {method: 'POST', body: fd});
+      if (resp.ok) loadCoins();
+    });
+
+    // Owned checkbox
+    const cb = card.querySelector('.own-row input[type=checkbox]');
+    cb.addEventListener('change', async () => {
+      const resp = await fetch(`/api/coins/${coin.id}/owned`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({owned: cb.checked}),
+      });
+      const j = await resp.json();
+      card.classList.toggle('owned', j.owned);
+      card.querySelector('.own-row span').textContent =
+        j.owned ? 'In collection' : 'Mark as owned';
+      loadCoinStats();
+      if (currentCoinOwned !== '') loadCoins();
+    });
+
+    // eBay search
+    card.querySelector('.ebay-btn').addEventListener('click', () => {
+      const smsHint = coin.variety === 'SMS' ? ' (SMS)' : '';
+      openEbayModal({
+        title: `${coin.year} ${coin.design} ${coin.denomination}${smsHint}`,
+        sub: coin.variety,
+        url: `/api/coins/${coin.id}/ebay`,
+      });
+    });
+
+    // Value refresh
+    const refresh = card.querySelector('.value-row .refresh');
+    if (refresh) {
+      refresh.addEventListener('click',
+        () => refreshValue(`/api/coins/${coin.id}/refresh-value`, card));
+    }
+    return card;
+  }
+
+  document.getElementById('coin-refresh-owned').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Refreshing…';
+    try {
+      const r = await fetch('/api/coins/refresh-values?scope=owned', {method: 'POST'});
+      const j = await r.json();
+      btn.textContent = r.ok
+        ? `Done: ${j.updated} refreshed${j.errored ? `, ${j.errored} errors` : ''}`
+        : `Error: ${j.error || 'failed'}`;
+      if (r.ok) loadCoins();
+    } catch (err) {
+      btn.textContent = `Error: ${err.message}`;
+    }
+    setTimeout(() => {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }, 3500);
+  });
+
   async function init() {
     await loadPublishers();
     // Mark the persisted publisher active in the sidebar
     const activeLi = document.querySelector(
-      `.pub-list li[data-pub="${CSS.escape(currentPublisher)}"]`
+      `#pub-list li[data-pub="${CSS.escape(currentPublisher)}"]`
     );
     if (activeLi) {
-      document.querySelectorAll(".pub-list li").forEach(li => li.classList.remove("active"));
+      document.querySelectorAll("#pub-list li").forEach(li => li.classList.remove("active"));
       activeLi.classList.add("active");
     }
     loadStats();
     await loadComics();
+
+    // Coins-tab init
+    await loadCoinDenominations();
+    loadCoinStats();
+
+    // Restore tab
+    setTab(currentTab);
+
     if (initialState.scrollY) window.scrollTo(0, initialState.scrollY);
   }
   init();

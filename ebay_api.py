@@ -257,6 +257,140 @@ class eBayComicSearch:
             return (None, False)
 
 
+class eBayCoinSearch(eBayComicSearch):
+    """
+    Coin-specific eBay search. Reuses the OAuth + shipping infrastructure
+    from the comic-search class but has its own query format, category,
+    and filter regexes.
+
+    Filters listings to raw (ungraded) singles matching the year, denomination,
+    design, and variety (Business Strike vs SMS). Rejects slabbed, cleaned,
+    damaged, and roll/lot listings so the medians stay meaningful for a
+    "nice shelf copy or better" collection.
+    """
+
+    COIN_CATEGORY_IDS = "253"  # eBay "Coins: US"
+
+    _GRADED_RE = re.compile(
+        r"\b(?:pcgs|ngc|anacs|icg|cac|cacg|slab(?:bed)?|graded|holdered|"
+        r"ms\s*\d\d|pf\s*\d\d|pr\s*\d\d|sp\s*\d\d)\b",
+        re.IGNORECASE,
+    )
+    _DAMAGED_RE = re.compile(
+        r"\b(?:cleaned|polished|corroded|corrosion|environmental\s+damage|"
+        r"holed|damaged|scratched|bent|dent(?:ed)?|"
+        r"problem\s+coin|details?\s+grade|"
+        r"cull|worn|junk)\b",
+        re.IGNORECASE,
+    )
+    _MULTI_RE = re.compile(
+        r"\b(?:roll|lot\s+of|bulk|wholesale|hoard|\d+\s+coins?\b|"
+        r"\d+\s*pcs?\b|mixed\s+lot)\b",
+        re.IGNORECASE,
+    )
+    _SMS_HINT_RE = re.compile(
+        r"\b(?:sms|special\s+mint\s+set)\b",
+        re.IGNORECASE,
+    )
+
+    def search(
+        self,
+        denomination: str,
+        design: str,
+        year: int,
+        variety: str,
+        limit: int = 25,
+    ) -> List[Dict]:
+        token = self._get_token()
+
+        is_sms = (variety or "").lower() == "sms"
+        if is_sms:
+            query = f"{year} SMS {design} {denomination}"
+        else:
+            query = f"{year} {design} {denomination}"
+
+        resp = requests.get(
+            self.browse_url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "X-EBAY-C-MARKETPLACE-ID": "EBAY_US",
+            },
+            params={
+                "q": query,
+                "limit": 200,
+                "category_ids": self.COIN_CATEGORY_IDS,
+                "filter": "deliveryCountry:US",
+            },
+            timeout=20,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        year_str = str(year)
+        results: List[Dict] = []
+        for item in data.get("itemSummaries", []):
+            listing_title = item.get("title", "") or ""
+            lower = listing_title.lower()
+
+            # Year must appear in the title (rules out generic listings)
+            if year_str not in listing_title:
+                continue
+            # Denomination and design must both be mentioned
+            if denomination.lower() not in lower:
+                continue
+            if design.lower() not in lower:
+                continue
+            # SMS vs Business Strike gate
+            has_sms = bool(self._SMS_HINT_RE.search(listing_title))
+            if is_sms and not has_sms:
+                continue
+            if not is_sms and has_sms:
+                continue
+            # Reject slabbed, damaged, and multi-coin listings
+            if self._GRADED_RE.search(listing_title):
+                continue
+            if self._DAMAGED_RE.search(listing_title):
+                continue
+            if self._MULTI_RE.search(listing_title):
+                continue
+
+            if len(results) >= limit:
+                break
+
+            price = item.get("price") or {}
+            image = item.get("image") or {}
+            thumbnails = item.get("thumbnailImages") or []
+            thumb_url = image.get("imageUrl")
+            if not thumb_url and thumbnails:
+                thumb_url = thumbnails[0].get("imageUrl")
+
+            price_val = _to_float(price.get("value"))
+            shipping_val, shipping_free = _extract_shipping(item)
+            total_val = None
+            if price_val is not None and shipping_val is not None:
+                total_val = price_val + shipping_val
+
+            results.append({
+                "item_id": item.get("itemId"),
+                "title": listing_title,
+                "price": price_val,
+                "shipping": shipping_val,
+                "shipping_free": shipping_free,
+                "total": total_val,
+                "currency": price.get("currency", "USD"),
+                "condition": item.get("condition") or "Unknown",
+                "buying_options": item.get("buyingOptions") or [],
+                "url": item.get("itemWebUrl", ""),
+                "thumbnail": thumb_url,
+                "seller": (item.get("seller") or {}).get("username", ""),
+            })
+
+        self._fill_missing_shipping(results)
+        results.sort(key=lambda r: (r.get("total") is None, r.get("total") or 0))
+        return results
+
+
 def _to_float(v):
     try:
         return float(v) if v is not None else None
