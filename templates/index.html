@@ -255,6 +255,92 @@
   }
   #ebay-modal .price .total { font-weight: bold; font-size: 1rem; }
   #ebay-modal .price .breakdown { color: var(--muted); font-size: 0.75rem; }
+  #ebay-modal .price .vs { font-size: 0.75rem; margin-top: 2px; font-weight: 600; }
+  #ebay-modal .price .vs.deal { color: #146c43; }
+  #ebay-modal .price .vs.below { color: #486e3a; }
+  #ebay-modal .price .vs.above { color: #a72a2a; }
+  #ebay-modal .price .vs.neutral { color: var(--muted); font-weight: normal; }
+  #ebay-modal .price .deal-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    margin-right: 4px;
+    background: #d1e7dd;
+    color: #146c43;
+    border-radius: 3px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+  }
+  #ebay-modal .baseline {
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    background: #eef4fa;
+    border-left: 3px solid #4a90d9;
+    color: #333;
+    font-size: 0.85rem;
+    border-radius: 3px;
+  }
+  #ebay-modal .baseline em { color: var(--muted); font-style: normal; }
+
+  /* Purchase-tracking row on coin cards */
+  .purchase-row {
+    margin-top: 6px;
+    padding: 6px 8px;
+    background: #f6f6f0;
+    border-radius: 3px;
+    font-size: 0.82rem;
+    color: #333;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .purchase-row .paid { font-weight: 600; }
+  .purchase-row .delta.up { color: #146c43; font-weight: 600; }
+  .purchase-row .delta.down { color: #a72a2a; font-weight: 600; }
+  .purchase-row .actions { display: flex; gap: 4px; }
+  .purchase-row .actions button {
+    background: transparent;
+    border: 1px solid var(--border);
+    padding: 1px 6px;
+    font-size: 0.75rem;
+    cursor: pointer;
+    border-radius: 3px;
+    color: var(--muted);
+  }
+  .purchase-row .actions button:hover { background: #fff; color: #333; }
+  .purchase-row .add-link {
+    color: #4a90d9;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .purchase-row .add-link:hover { text-decoration: underline; }
+  .purchase-row form { display: flex; gap: 6px; flex-wrap: wrap; width: 100%; align-items: center; }
+  .purchase-row form input[type="number"] { width: 80px; padding: 3px 5px; font-size: 0.82rem; }
+  .purchase-row form input[type="date"] { padding: 3px 5px; font-size: 0.82rem; }
+  .purchase-row form button[type="submit"] { background: #4a90d9; color: white; border: none; padding: 3px 8px; border-radius: 3px; cursor: pointer; font-size: 0.75rem; }
+  .purchase-row form button[type="button"] { background: transparent; border: 1px solid var(--border); padding: 3px 8px; border-radius: 3px; cursor: pointer; font-size: 0.75rem; }
+
+  /* Card-level "current low is well below historical median" badge. */
+  .card .deal-flag {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    background: #d1e7dd;
+    color: #146c43;
+    border: 1px solid #a3cfbb;
+    padding: 2px 7px;
+    border-radius: 3px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    z-index: 2;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+  }
+  .card { position: relative; }
   #ebay-modal .err { color: var(--accent); }
   #ebay-modal .loading { color: var(--muted); text-align: center; padding: 30px 0; }
 
@@ -489,6 +575,187 @@
            ` <span class="${ageClass}">(${c.value_updated}, n=${c.value_count})</span></span>${refreshBtn}`;
   }
 
+  // Render the "your slab grade" row. When set, it narrows every eBay search
+  // for this coin to equal-or-better graded comps (matching color/cameo tier),
+  // giving an apples-to-apples median for the specific example the user owns.
+  function formatGradeRow(coin) {
+    if (!coin.owned_grade_str) {
+      return `<a class="add-link" data-action="add"
+                title="Set your coin's slab grade so eBay comps are filtered to matching-or-better examples">+ Set slab grade</a>`;
+    }
+    return `
+      <span>Your slab: <span class="grade-val">${coin.owned_grade_str}</span></span>
+      <span class="actions">
+        <button data-action="edit" title="Edit grade">edit</button>
+        <button data-action="clear" title="Clear (search all graded)">clear</button>
+      </span>
+    `;
+  }
+
+  function wireGradeRow(card, coin) {
+    const row = card.querySelector('.grade-row');
+    if (!row) return;
+    row.addEventListener('click', (e) => {
+      const action = e.target.getAttribute('data-action');
+      if (action === 'add' || action === 'edit') {
+        renderGradeForm(row, coin);
+      } else if (action === 'clear') {
+        saveGrade(row, coin, null);
+      }
+    });
+  }
+
+  function renderGradeForm(row, coin) {
+    const cur = coin.owned_grade_str || '';
+    row.innerHTML = `
+      <form style="display:flex;gap:6px;flex-wrap:wrap;width:100%;align-items:center">
+        <input type="text" name="grade" value="${cur}" placeholder="e.g. MS66 RD Cameo"
+               style="flex:1;min-width:140px;padding:3px 6px;font-size:0.82rem" required />
+        <button type="submit" style="background:#4a90d9;color:white;border:none;padding:3px 8px;border-radius:3px;font-size:0.75rem;cursor:pointer">Save</button>
+        <button type="button" data-action="cancel"
+                style="background:transparent;border:1px solid var(--border);padding:3px 8px;border-radius:3px;font-size:0.75rem;cursor:pointer">Cancel</button>
+      </form>
+    `;
+    const form = row.querySelector('form');
+    form.querySelector('[name="grade"]').focus();
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      saveGrade(row, coin, form.elements.grade.value.trim());
+    });
+    form.querySelector('[data-action="cancel"]').addEventListener('click', () => {
+      row.innerHTML = formatGradeRow(coin);
+    });
+  }
+
+  async function saveGrade(row, coin, value) {
+    row.innerHTML = '<em style="color:#666">Saving…</em>';
+    try {
+      const r = await fetch(`/api/coins/${coin.id}/grade`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({owned_grade_str: value}),
+      });
+      const j = await r.json();
+      if (!r.ok) {
+        row.innerHTML = `<span style="color:#a72a2a">Error: ${j.error || 'failed'}</span>`;
+        return;
+      }
+      coin.owned_grade_str = j.owned_grade_str;
+      row.innerHTML = formatGradeRow(coin);
+    } catch (e) {
+      row.innerHTML = `<span style="color:#a72a2a">Error: ${e.message}</span>`;
+    }
+  }
+
+  // Render the purchase-tracking row for a coin card. Two states:
+  //   - No purchase logged: a "+ Log purchase" link.
+  //   - Purchase logged: "Paid $X on YYYY-MM-DD", plus a delta vs current low
+  //     (▲/▼) when both value_low and purchase_price are known, plus edit/clear.
+  function formatPurchaseRow(coin) {
+    if (coin.purchase_price == null) {
+      return `<a class="add-link" data-action="add">+ Log purchase</a>`;
+    }
+    const paid = '$' + Number(coin.purchase_price).toFixed(2);
+    const date = coin.purchase_date ? ` on ${coin.purchase_date}` : '';
+    let delta = '';
+    if (coin.value_low != null) {
+      const diff = coin.value_low - coin.purchase_price;
+      const abs = '$' + Math.abs(diff).toFixed(2);
+      const cls = diff >= 0 ? 'up' : 'down';
+      const arrow = diff >= 0 ? '▲' : '▼';
+      delta = ` <span class="delta ${cls}">${arrow} ${abs} vs current low</span>`;
+    }
+    return `
+      <span><span class="paid">Paid ${paid}</span>${date}${delta}</span>
+      <span class="actions">
+        <button data-action="edit" title="Edit purchase info">edit</button>
+        <button data-action="clear" title="Clear purchase info">clear</button>
+      </span>
+    `;
+  }
+
+  function wirePurchaseRow(card, coin) {
+    const row = card.querySelector('.purchase-row');
+    if (!row) return;
+
+    // "+ Log purchase" and "edit" both swap in the same inline form.
+    row.addEventListener('click', (e) => {
+      const action = e.target.getAttribute('data-action');
+      if (action === 'add' || action === 'edit') {
+        renderPurchaseForm(row, coin);
+      } else if (action === 'clear') {
+        if (confirm('Clear the purchase info for this coin?')) {
+          savePurchase(row, coin, {
+            purchase_price: null,
+            purchase_date: null,
+            purchase_notes: null,
+          });
+        }
+      }
+    });
+  }
+
+  function renderPurchaseForm(row, coin) {
+    const today = new Date().toISOString().slice(0, 10);
+    const price = coin.purchase_price != null ? Number(coin.purchase_price).toFixed(2) : '';
+    const date = coin.purchase_date || today;
+    row.innerHTML = `
+      <form>
+        <label style="font-size:0.75rem;color:#666">$</label>
+        <input type="number" step="0.01" min="0" name="price" value="${price}" placeholder="149.95" required />
+        <input type="date" name="date" value="${date}" />
+        <button type="submit">Save</button>
+        <button type="button" data-action="cancel">Cancel</button>
+      </form>
+    `;
+    const form = row.querySelector('form');
+    form.querySelector('[name="price"]').focus();
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const payload = {
+        purchase_price: form.elements.price.value,
+        purchase_date: form.elements.date.value || null,
+      };
+      savePurchase(row, coin, payload);
+    });
+    form.querySelector('[data-action="cancel"]').addEventListener('click', () => {
+      row.innerHTML = formatPurchaseRow(coin);
+    });
+  }
+
+  async function savePurchase(row, coin, payload) {
+    row.innerHTML = '<em style="color:#666">Saving…</em>';
+    try {
+      const r = await fetch(`/api/coins/${coin.id}/purchase`, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload),
+      });
+      const j = await r.json();
+      if (!r.ok) {
+        row.innerHTML = `<span style="color:#a72a2a">Error: ${j.error || 'failed'}</span>`;
+        return;
+      }
+      // Merge the response into the coin object so the row re-renders with the new state.
+      Object.assign(coin, j);
+      row.innerHTML = formatPurchaseRow(coin);
+    } catch (e) {
+      row.innerHTML = `<span style="color:#a72a2a">Error: ${e.message}</span>`;
+    }
+  }
+
+  // Returns a "Deal!" corner badge (HTML string) if the most recent search's
+  // low price is meaningfully below the historical median, else empty string.
+  // Requires enough history for a baseline (backend returns null otherwise).
+  function dealFlagHtml(c) {
+    if (c.historical_median == null || c.value_low == null) return '';
+    const pct = (c.historical_median - c.value_low) / c.historical_median;
+    if (pct < 0.20) return '';
+    const label = `−${Math.round(pct * 100)}%`;
+    const title = `Current low $${c.value_low.toFixed(2)} is ${label} below historical median $${c.historical_median.toFixed(2)}`;
+    return `<div class="deal-flag" title="${title}">🏷 Deal ${label}</div>`;
+  }
+
   async function refreshValue(refreshUrl, card) {
     const row = card.querySelector('.value-row');
     const btn = row.querySelector('.refresh');
@@ -530,6 +797,26 @@
             <div class="breakdown">${price} + ${ship}</div>`;
   }
 
+  // Compare a listing's total against a baseline (historical median if we have
+  // enough history, otherwise today's median) and return a small tag telling the
+  // user whether it's a deal. Nothing to compare against → empty string.
+  function formatDealTag(l, baseline, source) {
+    if (baseline == null || l.total == null) return '';
+    const pct = (baseline - l.total) / baseline;  // + = below baseline = cheaper
+    const pctStr = (Math.abs(pct) * 100).toFixed(0) + '%';
+    const src = source === 'history' ? 'vs history' : 'vs current';
+    if (pct >= 0.20) {
+      return `<div class="vs deal"><span class="deal-badge">🏷 Deal</span>−${pctStr} ${src}</div>`;
+    }
+    if (pct >= 0.05) {
+      return `<div class="vs below">−${pctStr} ${src}</div>`;
+    }
+    if (pct <= -0.15) {
+      return `<div class="vs above">+${pctStr} ${src}</div>`;
+    }
+    return `<div class="vs neutral">≈ ${src}</div>`;
+  }
+
   async function openEbayModal(opts) {
     ebayTitle.textContent = opts.title;
     ebaySub.textContent = opts.sub;
@@ -543,16 +830,49 @@
       } else if (!j.listings.length) {
         ebayBody.innerHTML = `<div>No listings found for <em>${j.query}</em></div>`;
       } else {
-        ebayBody.innerHTML = j.listings.map(l => `
+        // Prefer the historical median as the "good deal" baseline; if we don't
+        // have enough history yet, compare against today's median (weaker signal).
+        let baseline = null, source = null, baselineNote = '';
+        if (j.historical_median != null) {
+          baseline = j.historical_median;
+          source = 'history';
+          baselineNote = `Baseline: $${baseline.toFixed(2)} — median of prior searches.`;
+        } else if (j.value && j.value.median != null) {
+          baseline = j.value.median;
+          source = 'current';
+          baselineNote = `Baseline: $${baseline.toFixed(2)} — median of these results ` +
+                         `<em>(not enough history yet; a couple more searches unlock the historical baseline)</em>.`;
+        } else {
+          baselineNote = 'No baseline yet — search a few more times to build history.';
+        }
+
+        const listingsHtml = j.listings.map(l => `
           <div class="listing">
             ${l.thumbnail ? `<img src="${l.thumbnail}" alt="" />` : '<div class="no-thumb"></div>'}
             <div class="lt">
               <a href="${l.url}" target="_blank" rel="noopener">${l.title}</a>
               <div class="cond">${l.condition}${l.seller ? ' · ' + l.seller : ''}</div>
             </div>
-            <div class="price">${formatPrice(l)}</div>
+            <div class="price">${formatPrice(l)}${formatDealTag(l, baseline, source)}</div>
           </div>
         `).join('');
+
+        ebayBody.innerHTML = `<div class="baseline">${baselineNote}</div>` + listingsHtml;
+      }
+      // The /ebay endpoints now also persist the value fields and echo them back,
+      // so a Search-eBay click updates the card's value row just like the ↻ button.
+      if (r.ok && opts.card && j.value) {
+        const row = opts.card.querySelector('.value-row');
+        if (row) {
+          row.innerHTML = formatValueRow({
+            value_low: j.value.low,
+            value_median: j.value.median,
+            value_count: j.value.count,
+            value_updated: j.value.updated,
+          });
+          const newBtn = row.querySelector('.refresh');
+          if (newBtn) newBtn.addEventListener('click', () => refreshValue(opts.refreshUrl, opts.card));
+        }
       }
     } catch (e) {
       ebayBody.innerHTML = `<div class="err">${e.message}</div>`;
@@ -621,6 +941,7 @@
            </div>`
         : `<div class="no-cover">click to add cover</div>`;
       card.innerHTML = `
+        ${dealFlagHtml(c)}
         ${coverHtml}
         <input type="file" class="file-input" accept="image/*" />
         <div class="pub">${c.publisher}</div>
@@ -654,6 +975,8 @@
           title: `${c.title} #${c.issue_number}`,
           sub: `${c.publisher} · ${c.cover_date || ""}`,
           url: `/api/comics/${c.id}/ebay`,
+          card: card,
+          refreshUrl: `/api/comics/${c.id}/refresh-value`,
         });
       });
 
@@ -859,9 +1182,22 @@
          </div>`
       : `<div class="no-image">click to add image</div>`;
 
-    const badge = coin.variety === 'SMS'
-      ? '<span class="variety-badge sms">SMS</span>'
-      : '<span class="variety-badge">Business</span>';
+    // Short display labels for the four variety values we currently seed.
+    const varietyLabel = ({
+      'Business Strike': 'Business',
+      'SMS': 'SMS',
+      'Prooflike': 'PL',
+      'Specimen': 'SP',
+    })[coin.variety] || coin.variety;
+    // Distinct color for the collector-quality varieties.
+    const varietyClass = coin.variety === 'Business Strike' ? '' : 'sms';
+    const varietyBadge =
+      `<span class="variety-badge ${varietyClass}" title="${coin.variety}">${varietyLabel}</span>`;
+    // Show country only when non-US, to avoid tagging the majority of the set.
+    const countryBadge = (coin.country && coin.country !== 'US')
+      ? `<span class="variety-badge country" title="${coin.country}">${coin.country === 'Canada' ? '🇨🇦 CA' : coin.country}</span>`
+      : '';
+    const badge = countryBadge + varietyBadge;
 
     const spec = [
       coin.composition,
@@ -871,6 +1207,7 @@
     ].filter(Boolean).join(' · ');
 
     card.innerHTML = `
+      ${dealFlagHtml(coin)}
       ${imgHtml}
       <input type="file" class="file-input" accept="image/*" />
       <div class="denom">${coin.denomination}${badge}</div>
@@ -880,9 +1217,14 @@
         <input type="checkbox" ${coin.owned ? 'checked' : ''} />
         <span>${coin.owned ? 'In collection' : 'Mark as owned'}</span>
       </label>
+      <div class="grade-row" style="${coin.owned ? '' : 'display:none'}">${formatGradeRow(coin)}</div>
       <div class="value-row">${formatValueRow(coin)}</div>
+      <div class="purchase-row">${formatPurchaseRow(coin)}</div>
       <button class="ebay-btn">Search eBay</button>
     `;
+
+    wireGradeRow(card, coin);
+    wirePurchaseRow(card, coin);
 
     // Image upload
     const fileInput = card.querySelector('.file-input');
@@ -912,6 +1254,9 @@
       card.classList.toggle('owned', j.owned);
       card.querySelector('.own-row span').textContent =
         j.owned ? 'In collection' : 'Mark as owned';
+      // Grade row only exists for owned coins — show/hide it in sync.
+      const gradeRow = card.querySelector('.grade-row');
+      if (gradeRow) gradeRow.style.display = j.owned ? '' : 'none';
       loadCoinStats();
       if (currentCoinOwned !== '') loadCoins();
     });
@@ -923,6 +1268,8 @@
         title: `${coin.year} ${coin.design} ${coin.denomination}${smsHint}`,
         sub: coin.variety,
         url: `/api/coins/${coin.id}/ebay`,
+        card: card,
+        refreshUrl: `/api/coins/${coin.id}/refresh-value`,
       });
     });
 

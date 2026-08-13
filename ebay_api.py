@@ -263,23 +263,26 @@ class eBayCoinSearch(eBayComicSearch):
     from the comic-search class but has its own query format, category,
     and filter regexes.
 
-    Filters listings to raw (ungraded) singles matching the year, denomination,
-    design, and variety (Business Strike vs SMS). Rejects slabbed, cleaned,
-    damaged, and roll/lot listings so the medians stay meaningful for a
-    "nice shelf copy or better" collection.
+    Filters listings to *top-tier graded* singles — PCGS or NGC only —
+    matching the year, denomination, design, and variety (Business Strike
+    vs SMS). ANACS, ICG, and generic "graded/slab" listings are excluded:
+    they command 15–30% less at auction, so mixing them would understate
+    the medians for a PCGS/NGC-quality collection. Rejects "details" grades,
+    damaged coins, and roll/lot listings.
     """
 
-    COIN_CATEGORY_IDS = "253"  # eBay "Coins: US"
+    # eBay leaf categories. 253 = Coins: US; 3410 = Coins: Canada.
+    COIN_CATEGORY_US = "253"
+    COIN_CATEGORY_CANADA = "3410"
 
-    _GRADED_RE = re.compile(
-        r"\b(?:pcgs|ngc|anacs|icg|cac|cacg|slab(?:bed)?|graded|holdered|"
-        r"ms\s*\d\d|pf\s*\d\d|pr\s*\d\d|sp\s*\d\d)\b",
-        re.IGNORECASE,
-    )
+    # Require the top-two grading services by name. Numeric grades alone
+    # (MS65, PF67, etc.) aren't sufficient — a raw-coin seller can type
+    # "MS65" for any coin, and lower-tier services also use those grades.
+    _GRADED_RE = re.compile(r"\b(?:pcgs|ngc)\b", re.IGNORECASE)
     _DAMAGED_RE = re.compile(
         r"\b(?:cleaned|polished|corroded|corrosion|environmental\s+damage|"
         r"holed|damaged|scratched|bent|dent(?:ed)?|"
-        r"problem\s+coin|details?\s+grade|"
+        r"problem\s+coin|details?\s+grade|genuine\s+coin|"
         r"cull|worn|junk)\b",
         re.IGNORECASE,
     )
@@ -293,6 +296,87 @@ class eBayCoinSearch(eBayComicSearch):
         re.IGNORECASE,
     )
 
+    # Grade prefix + number, e.g. "MS66", "SP 67", "PR68", "PL66". Prefixes
+    # are different strike categories and must never be freely mixed (PL is
+    # Prooflike — a Canadian variant with mirror-like fields, distinct from
+    # both regular MS and true PR/PF).
+    _GRADE_RE = re.compile(r"\b(MS|SP|PR|PF|PL)\s*(\d{2})\b", re.IGNORECASE)
+    # Copper color designation on the slab label.
+    _COLOR_RE = re.compile(r"\b(RD|RB|BN)\b", re.IGNORECASE)
+    # Cameo tier — Deep/Ultra collapses to "DCAM"; plain Cameo to "CAM".
+    _CAMEO_DEEP_RE = re.compile(r"\b(?:deep\s+cameo|ultra\s+cameo|dcam|ucam)\b", re.IGNORECASE)
+    _CAMEO_RE = re.compile(r"\bcam(?:eo)?\b", re.IGNORECASE)
+
+    @classmethod
+    def parse_grade_spec(cls, text: str) -> Optional[Dict]:
+        """Parse a slab grade string ('MS66 RD Cameo', 'SP 67 DCAM', 'MS66')
+        into a dict with keys prefix / number / color / cameo. Missing keys
+        act as wildcards during filtering. Returns None if unparseable."""
+        if not text:
+            return None
+        m = cls._GRADE_RE.search(text)
+        if not m:
+            return None
+        spec: Dict = {"prefix": m.group(1).upper(), "number": int(m.group(2))}
+        color_m = cls._COLOR_RE.search(text)
+        if color_m:
+            spec["color"] = color_m.group(1).upper()
+        # Deep/Ultra first so 'cameo' doesn't shadow it.
+        if cls._CAMEO_DEEP_RE.search(text):
+            spec["cameo"] = "DCAM"
+        elif cls._CAMEO_RE.search(text):
+            spec["cameo"] = "CAM"
+        else:
+            spec["cameo"] = None  # explicit "no cameo" — mustn't match Cameo listings
+        return spec
+
+    # Grading services label the same underlying strike category differently:
+    # NGC uses MS for 1965–67 SMS coins, PCGS uses SP for those same coins.
+    # NGC uses PF for proofs, PCGS uses PR. Treat each pair as equivalent so
+    # the filter doesn't reject a legitimate comp from the other service.
+    _PREFIX_EQUIVALENCE = {"MS": "MS_SP", "SP": "MS_SP", "PR": "PR_PF", "PF": "PR_PF"}
+
+    @classmethod
+    def _prefix_family(cls, prefix: str) -> str:
+        return cls._PREFIX_EQUIVALENCE.get(prefix, prefix)
+
+    @staticmethod
+    def _phrase_in_title(phrase: str, lower_title: str) -> bool:
+        """Loose keyword match: use the last non-digit word of `phrase`,
+        strip a trailing 's', and check for it as a substring of the
+        already-lowercased listing title. Handles 'Cent'/'Cents',
+        'Dollar'/'Dollars', 'Flying Goose' → 'goose', etc."""
+        words = [w for w in phrase.lower().split() if not w.isdigit()]
+        if not words:
+            return True
+        stem = words[-1].rstrip("s")
+        return bool(stem) and stem in lower_title
+
+    @classmethod
+    def _listing_matches_spec(cls, title: str, spec: Dict) -> bool:
+        """Return True if the listing is 'equal or better' than the owner's spec.
+
+        Grade is >= (a better example is a valid comp for the owner's tier),
+        but color / cameo tier / strike-prefix family must MATCH the owner's
+        exactly, otherwise the median gets polluted by different-SKU listings
+        that trade at very different prices.
+        """
+        listing = cls.parse_grade_spec(title)
+        if not listing:
+            return False
+        if cls._prefix_family(listing["prefix"]) != cls._prefix_family(spec["prefix"]):
+            return False
+        if listing["number"] < spec["number"]:
+            return False
+        # Color match if the owner specified one (silver/nickel/etc. have none).
+        if spec.get("color") and listing.get("color") != spec["color"]:
+            return False
+        # Cameo tier: exact match on both sides (including "none" on one, cameo
+        # on the other → mismatch).
+        if spec.get("cameo") != listing.get("cameo"):
+            return False
+        return True
+
     def search(
         self,
         denomination: str,
@@ -300,14 +384,51 @@ class eBayCoinSearch(eBayComicSearch):
         year: int,
         variety: str,
         limit: int = 25,
+        owned_grade_str: Optional[str] = None,
+        country: Optional[str] = None,
     ) -> List[Dict]:
         token = self._get_token()
 
-        is_sms = (variety or "").lower() == "sms"
-        if is_sms:
-            query = f"{year} SMS {design} {denomination}"
+        v = (variety or "").lower()
+        is_sms = v == "sms"
+        # Variety hint biases eBay's ranker toward the right collector product
+        # (SMS / Prooflike / Specimen sell alongside business strikes, and the
+        # only-graded post-filter can't distinguish them without help).
+        variety_hint = ""
+        if v == "sms":
+            variety_hint = "SMS "
+        elif v == "prooflike":
+            variety_hint = "Prooflike PL "
+        elif v == "specimen":
+            variety_hint = "Specimen SP "
+        # For non-US coins, prepend the country so eBay's search returns
+        # the right coinage — otherwise "1967 Rock Dove Cent" collides
+        # heavily with unrelated listings and misses the Canadian centennial.
+        country_prefix = ""
+        if country and country.lower() not in ("us", "usa", "united states"):
+            country_prefix = f"{country} "
+        # Include "PCGS NGC" in the query to bias eBay's own scoring toward
+        # graded listings; the regex filter below still admits any of the
+        # major grading services or numeric grades in the title.
+        query = f"{country_prefix}{year} {variety_hint}{design} {denomination} PCGS NGC"
+
+        # Choose the right category leaf so listings actually appear.
+        # US coins live under 253; Canadian coins under 3410. Anything else,
+        # skip the category filter and rely on the query text + post-filters.
+        if country and country.lower() == "canada":
+            category_id = self.COIN_CATEGORY_CANADA
+        elif not country or country.lower() in ("us", "usa", "united states"):
+            category_id = self.COIN_CATEGORY_US
         else:
-            query = f"{year} {design} {denomination}"
+            category_id = None
+
+        params = {
+            "q": query,
+            "limit": 200,
+            "filter": "deliveryCountry:US",
+        }
+        if category_id:
+            params["category_ids"] = category_id
 
         resp = requests.get(
             self.browse_url,
@@ -316,18 +437,17 @@ class eBayCoinSearch(eBayComicSearch):
                 "Content-Type": "application/json",
                 "X-EBAY-C-MARKETPLACE-ID": "EBAY_US",
             },
-            params={
-                "q": query,
-                "limit": 200,
-                "category_ids": self.COIN_CATEGORY_IDS,
-                "filter": "deliveryCountry:US",
-            },
+            params=params,
             timeout=20,
         )
         resp.raise_for_status()
         data = resp.json()
 
         year_str = str(year)
+        # If the owner has recorded their coin's slab grade, use it to
+        # restrict comps to equal-or-better examples in the same SKU family.
+        owner_spec = self.parse_grade_spec(owned_grade_str) if owned_grade_str else None
+
         results: List[Dict] = []
         for item in data.get("itemSummaries", []):
             listing_title = item.get("title", "") or ""
@@ -336,10 +456,14 @@ class eBayCoinSearch(eBayComicSearch):
             # Year must appear in the title (rules out generic listings)
             if year_str not in listing_title:
                 continue
-            # Denomination and design must both be mentioned
-            if denomination.lower() not in lower:
+            # Denomination and design must both be mentioned. Match on the
+            # last non-digit word (with 's' stripped) rather than the full
+            # phrase, so "1 Cent" matches "cent"/"cents", "1 Dollar" matches
+            # "dollar", "Flying Goose" matches "goose", "Rock Dove" matches
+            # "dove" — the way collectors actually title listings.
+            if not self._phrase_in_title(denomination, lower):
                 continue
-            if design.lower() not in lower:
+            if not self._phrase_in_title(design, lower):
                 continue
             # SMS vs Business Strike gate
             has_sms = bool(self._SMS_HINT_RE.search(listing_title))
@@ -347,12 +471,16 @@ class eBayCoinSearch(eBayComicSearch):
                 continue
             if not is_sms and has_sms:
                 continue
-            # Reject slabbed, damaged, and multi-coin listings
-            if self._GRADED_RE.search(listing_title):
+            # Require a grading-service marker; reject "details" or damaged
+            # slabs; reject multi-coin lots.
+            if not self._GRADED_RE.search(listing_title):
                 continue
             if self._DAMAGED_RE.search(listing_title):
                 continue
             if self._MULTI_RE.search(listing_title):
+                continue
+            # Apples-to-apples grade filter, when the owner has set one.
+            if owner_spec and not self._listing_matches_spec(listing_title, owner_spec):
                 continue
 
             if len(results) >= limit:

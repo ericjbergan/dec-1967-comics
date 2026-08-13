@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS coins (
     design         TEXT,
     year           INTEGER NOT NULL,
     mint_mark      TEXT,
+    country        TEXT NOT NULL DEFAULT 'US',
     variety        TEXT NOT NULL,        -- 'Business Strike' or 'SMS'
     composition    TEXT,
     weight_g       REAL,
@@ -34,6 +35,10 @@ CREATE TABLE IF NOT EXISTS coins (
     value_median   REAL,
     value_count    INTEGER,
     value_updated  TEXT,
+    purchase_price REAL,
+    purchase_date  TEXT,
+    purchase_notes TEXT,
+    owned_grade_str TEXT,
     created_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at     DATETIME DEFAULT CURRENT_TIMESTAMP
 );

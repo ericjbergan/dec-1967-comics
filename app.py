@@ -77,7 +77,97 @@ def init_db():
             BEGIN
                 UPDATE comics SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id;
             END;
+
+            -- Append-only price history: one row per search that produced
+            -- listings. Used to compute a historical baseline so we can flag
+            -- current listings as "good deals" relative to what we've seen.
+            CREATE TABLE IF NOT EXISTS comics_value_history (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                comic_id    INTEGER NOT NULL,
+                checked_at  TEXT NOT NULL,
+                low         REAL,
+                median      REAL,
+                count       INTEGER,
+                FOREIGN KEY (comic_id) REFERENCES comics(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_cvh_comic ON comics_value_history(comic_id, checked_at DESC);
+
+            CREATE TABLE IF NOT EXISTS coins_value_history (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                coin_id     INTEGER NOT NULL,
+                checked_at  TEXT NOT NULL,
+                low         REAL,
+                median      REAL,
+                count       INTEGER
+            );
+            CREATE INDEX IF NOT EXISTS idx_covh_coin ON coins_value_history(coin_id, checked_at DESC);
         """)
+        _add_columns_if_missing(conn, "coins", [
+            ("purchase_price",   "REAL"),
+            ("purchase_date",    "TEXT"),
+            ("purchase_notes",   "TEXT"),
+            ("owned_grade_str",  "TEXT"),
+            ("country",          "TEXT NOT NULL DEFAULT 'US'"),
+        ])
+
+
+def _add_columns_if_missing(conn, table: str, columns: list) -> None:
+    """SQLite has no ADD COLUMN IF NOT EXISTS, so introspect the schema
+    and only add columns that aren't already there. Idempotent."""
+    existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+    for name, coltype in columns:
+        if name not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {coltype}")
+
+
+# --- historical baseline helpers ------------------------------------------
+
+# How many past searches count toward the baseline (older rows are ignored
+# because market prices drift). Excludes rows from today so a fresh search
+# doesn't fight itself.
+_HISTORY_WINDOW = 10
+_MIN_HISTORY_POINTS = 2
+
+
+def _historical_median(conn, table: str, id_col: str, entity_id: int):
+    """Median of the `median` column over the last _HISTORY_WINDOW searches
+    for this entity, excluding today. Returns None if there isn't enough
+    history to trust a comparison (< _MIN_HISTORY_POINTS)."""
+    today = date.today().isoformat()
+    rows = conn.execute(
+        f"SELECT median FROM {table} "
+        f"WHERE {id_col} = ? AND median IS NOT NULL AND checked_at < ? "
+        f"ORDER BY checked_at DESC LIMIT ?",
+        (entity_id, today, _HISTORY_WINDOW),
+    ).fetchall()
+    return _median_from_history([r["median"] for r in rows])
+
+
+def _load_history_map(conn, table: str, id_col: str) -> dict:
+    """Bulk-load history rows for the list endpoints in a single query.
+    Returns {entity_id: [most recent median, next, ...]} sorted newest-first,
+    excluding today's fresh rows and NULL medians. Truncated to _HISTORY_WINDOW
+    per entity (Python side, since SQL LIMIT-per-group is awkward)."""
+    today = date.today().isoformat()
+    rows = conn.execute(
+        f"SELECT {id_col} AS eid, median FROM {table} "
+        f"WHERE median IS NOT NULL AND checked_at < ? "
+        f"ORDER BY {id_col}, checked_at DESC",
+        (today,),
+    ).fetchall()
+    out: dict = {}
+    for r in rows:
+        bucket = out.setdefault(r["eid"], [])
+        if len(bucket) < _HISTORY_WINDOW:
+            bucket.append(r["median"])
+    return out
+
+
+def _median_from_history(medians):
+    """Shared logic: enough datapoints → statistics.median, else None."""
+    if not medians or len(medians) < _MIN_HISTORY_POINTS:
+        return None
+    return statistics.median(medians)
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +218,14 @@ def list_comics():
 
     with get_db() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return jsonify([dict(r) for r in rows])
+        history_map = _load_history_map(conn, "comics_value_history", "comic_id")
+
+    result = []
+    for r in rows:
+        d = dict(r)
+        d["historical_median"] = _median_from_history(history_map.get(r["id"]))
+        result.append(d)
+    return jsonify(result)
 
 
 @app.route("/api/comics/<int:comic_id>")
@@ -279,44 +376,54 @@ def search_ebay(comic_id):
         return jsonify({"error": "eBay credentials not configured"}), 503
     with get_db() as conn:
         row = conn.execute(
-            "SELECT publisher, title, issue_number, on_sale_date, cover_date, series_year "
+            "SELECT id, publisher, title, issue_number, on_sale_date, cover_date, series_year "
             "FROM comics WHERE id = ?",
             (comic_id,),
         ).fetchone()
-    if not row:
-        abort(404)
-    year = _issue_year(row)
-    try:
-        listings = _ebay_client.search(
-            publisher=row["publisher"],
-            title=row["title"],
-            issue_number=row["issue_number"] or "",
-            year=year,
-            limit=25,
-        )
-    except Exception as e:
-        return jsonify({"error": str(e)}), 502
+        if not row:
+            abort(404)
+        year = _issue_year(row)
+        try:
+            listings = _ebay_client.search(
+                publisher=row["publisher"],
+                title=row["title"],
+                issue_number=row["issue_number"] or "",
+                year=year,
+                limit=25,
+            )
+        except Exception as e:
+            return jsonify({"error": str(e)}), 502
+        # Reuse the same listings to persist the value fields — otherwise a
+        # "Search eBay" click leaves the cached low/median stale and forces
+        # the user to click the ↻ Refresh button (which would just hit eBay again).
+        # Historical median is read BEFORE compute-and-store so today's fresh
+        # row doesn't tilt the baseline it's about to be compared against.
+        historical = _historical_median(conn, "comics_value_history", "comic_id", comic_id)
+        value = _compute_and_store_value(conn, row, listings=listings)
     return jsonify({
         "query": f'{row["title"]} #{row["issue_number"]} {year} {row["publisher"]}',
         "listings": listings,
+        "value": value if "error" not in value else None,
+        "historical_median": historical,
     })
 
 
-def _compute_and_store_value(conn, row):
-    """Search eBay for this comic, compute low/median from top-5 filtered
-    listings, persist to the row. Returns a dict with the new values,
+def _compute_and_store_value(conn, row, listings=None):
+    """Compute low/median from top-5 listings and persist to the row.
+    Fetches from eBay if listings not provided. Returns the new values dict,
     or an error dict."""
-    year = _issue_year(row)
-    try:
-        listings = _ebay_client.search(
-            publisher=row["publisher"],
-            title=row["title"],
-            issue_number=row["issue_number"] or "",
-            year=year,
-            limit=25,
-        )
-    except Exception as e:
-        return {"error": str(e)}
+    if listings is None:
+        year = _issue_year(row)
+        try:
+            listings = _ebay_client.search(
+                publisher=row["publisher"],
+                title=row["title"],
+                issue_number=row["issue_number"] or "",
+                year=year,
+                limit=25,
+            )
+        except Exception as e:
+            return {"error": str(e)}
 
     totals = sorted(l["total"] for l in listings if l.get("total") is not None)
     if not totals:
@@ -336,6 +443,12 @@ def _compute_and_store_value(conn, row):
         "value_count = ?, value_updated = ? WHERE id = ?",
         (low, median, len(totals), updated, row["id"]),
     )
+    # Append to history so future searches have a baseline to compare against.
+    conn.execute(
+        "INSERT INTO comics_value_history (comic_id, checked_at, low, median, count) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (row["id"], updated, low, median, len(totals)),
+    )
     return {"low": low, "median": median, "count": len(totals),
             "updated": updated}
 
@@ -352,10 +465,11 @@ def refresh_value(comic_id):
         ).fetchone()
         if not row:
             abort(404)
+        historical = _historical_median(conn, "comics_value_history", "comic_id", comic_id)
         result = _compute_and_store_value(conn, row)
     if "error" in result:
         return jsonify(result), 502
-    return jsonify({"id": comic_id, **result})
+    return jsonify({"id": comic_id, **result, "historical_median": historical})
 
 
 @app.route("/api/refresh-values", methods=["POST"])
@@ -414,7 +528,14 @@ def list_coins():
 
     with get_db() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return jsonify([dict(r) for r in rows])
+        history_map = _load_history_map(conn, "coins_value_history", "coin_id")
+
+    result = []
+    for r in rows:
+        d = dict(r)
+        d["historical_median"] = _median_from_history(history_map.get(r["id"]))
+        result.append(d)
+    return jsonify(result)
 
 
 @app.route("/api/coins/denominations")
@@ -447,6 +568,62 @@ def set_coin_owned(coin_id):
         if cur.rowcount == 0:
             abort(404)
     return jsonify({"id": coin_id, "owned": bool(owned)})
+
+
+@app.route("/api/coins/<int:coin_id>/grade", methods=["POST"])
+def set_coin_grade(coin_id):
+    """Record the slab grade string for the owned copy (e.g. 'MS66 RD Cameo').
+    Blank/null clears the field, dropping the equal-or-better filter."""
+    data = request.get_json(force=True, silent=True) or {}
+    raw = data.get("owned_grade_str")
+    grade_str = None
+    if raw is not None:
+        s = str(raw).strip()
+        grade_str = s or None
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE coins SET owned_grade_str = ? WHERE id = ?",
+            (grade_str, coin_id),
+        )
+        if cur.rowcount == 0:
+            abort(404)
+    return jsonify({"id": coin_id, "owned_grade_str": grade_str})
+
+
+@app.route("/api/coins/<int:coin_id>/purchase", methods=["POST"])
+def set_coin_purchase(coin_id):
+    """Record what you paid for a coin. Empty/null values clear the field."""
+    data = request.get_json(force=True, silent=True) or {}
+
+    def _clean(val):
+        if val is None:
+            return None
+        s = str(val).strip()
+        return s or None
+
+    raw_price = _clean(data.get("purchase_price"))
+    try:
+        price = float(raw_price) if raw_price is not None else None
+    except (TypeError, ValueError):
+        return jsonify({"error": "purchase_price must be a number"}), 400
+
+    purchase_date = _clean(data.get("purchase_date"))
+    purchase_notes = _clean(data.get("purchase_notes"))
+
+    with get_db() as conn:
+        cur = conn.execute(
+            "UPDATE coins SET purchase_price = ?, purchase_date = ?, "
+            "purchase_notes = ? WHERE id = ?",
+            (price, purchase_date, purchase_notes, coin_id),
+        )
+        if cur.rowcount == 0:
+            abort(404)
+    return jsonify({
+        "id": coin_id,
+        "purchase_price": price,
+        "purchase_date": purchase_date,
+        "purchase_notes": purchase_notes,
+    })
 
 
 @app.route("/api/coins/<int:coin_id>/image", methods=["POST"])
@@ -492,10 +669,18 @@ def delete_coin_image(coin_id):
 
 
 def _coin_ebay_query(row):
-    is_sms = (row["variety"] or "").lower() == "sms"
-    if is_sms:
-        return f"{row['year']} SMS {row['design']} {row['denomination']}"
-    return f"{row['year']} {row['design']} {row['denomination']}"
+    """Human-readable search string shown in the modal header."""
+    country = (row["country"] if "country" in row.keys() else "US") or "US"
+    prefix = "" if country == "US" else f"{country} "
+    v = (row["variety"] or "").lower()
+    variety_hint = ""
+    if v == "sms":
+        variety_hint = "SMS "
+    elif v == "prooflike":
+        variety_hint = "Prooflike "
+    elif v == "specimen":
+        variety_hint = "Specimen "
+    return f"{prefix}{row['year']} {variety_hint}{row['design']} {row['denomination']}"
 
 
 @app.route("/api/coins/<int:coin_id>/ebay")
@@ -504,35 +689,54 @@ def coin_ebay(coin_id):
         return jsonify({"error": "eBay credentials not configured"}), 503
     with get_db() as conn:
         row = conn.execute(
-            "SELECT denomination, design, year, variety FROM coins WHERE id = ?",
+            "SELECT id, denomination, design, year, variety, owned, owned_grade_str, country "
+            "FROM coins WHERE id = ?",
             (coin_id,),
         ).fetchone()
-    if not row:
-        abort(404)
-    try:
-        listings = _ebay_coin_client.search(
-            denomination=row["denomination"],
-            design=row["design"],
-            year=row["year"],
-            variety=row["variety"],
-            limit=25,
-        )
-    except Exception as e:
-        return jsonify({"error": str(e)}), 502
-    return jsonify({"query": _coin_ebay_query(row), "listings": listings})
+        if not row:
+            abort(404)
+        try:
+            listings = _ebay_coin_client.search(
+                denomination=row["denomination"],
+                design=row["design"],
+                year=row["year"],
+                variety=row["variety"],
+                limit=25,
+                owned_grade_str=row["owned_grade_str"] if row["owned"] else None,
+                country=row["country"] if "country" in row.keys() else None,
+            )
+        except Exception as e:
+            return jsonify({"error": str(e)}), 502
+        # Reuse the listings to persist the value fields — same fix as the comics
+        # /ebay route: one search does both display and cache update.
+        historical = _historical_median(conn, "coins_value_history", "coin_id", coin_id)
+        value = _compute_and_store_coin_value(conn, row, listings=listings)
+    return jsonify({
+        "query": _coin_ebay_query(row),
+        "listings": listings,
+        "value": value if "error" not in value else None,
+        "historical_median": historical,
+    })
 
 
-def _compute_and_store_coin_value(conn, row):
-    try:
-        listings = _ebay_coin_client.search(
-            denomination=row["denomination"],
-            design=row["design"],
-            year=row["year"],
-            variety=row["variety"],
-            limit=25,
-        )
-    except Exception as e:
-        return {"error": str(e)}
+def _compute_and_store_coin_value(conn, row, listings=None):
+    if listings is None:
+        try:
+            listings = _ebay_coin_client.search(
+                denomination=row["denomination"],
+                design=row["design"],
+                year=row["year"],
+                variety=row["variety"],
+                limit=25,
+                owned_grade_str=(
+                    row["owned_grade_str"]
+                    if ("owned_grade_str" in row.keys() and row["owned"])
+                    else None
+                ),
+                country=row["country"] if "country" in row.keys() else None,
+            )
+        except Exception as e:
+            return {"error": str(e)}
 
     totals = sorted(l["total"] for l in listings if l.get("total") is not None)
     updated = date.today().isoformat()
@@ -551,6 +755,11 @@ def _compute_and_store_coin_value(conn, row):
         "value_count = ?, value_updated = ? WHERE id = ?",
         (low, median, len(totals), updated, row["id"]),
     )
+    conn.execute(
+        "INSERT INTO coins_value_history (coin_id, checked_at, low, median, count) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (row["id"], updated, low, median, len(totals)),
+    )
     return {"low": low, "median": median, "count": len(totals), "updated": updated}
 
 
@@ -560,15 +769,17 @@ def refresh_coin_value(coin_id):
         return jsonify({"error": "eBay credentials not configured"}), 503
     with get_db() as conn:
         row = conn.execute(
-            "SELECT id, denomination, design, year, variety FROM coins WHERE id = ?",
+            "SELECT id, denomination, design, year, variety, owned, owned_grade_str, country "
+            "FROM coins WHERE id = ?",
             (coin_id,),
         ).fetchone()
         if not row:
             abort(404)
+        historical = _historical_median(conn, "coins_value_history", "coin_id", coin_id)
         result = _compute_and_store_coin_value(conn, row)
     if "error" in result:
         return jsonify(result), 502
-    return jsonify({"id": coin_id, **result})
+    return jsonify({"id": coin_id, **result, "historical_median": historical})
 
 
 @app.route("/api/coins/refresh-values", methods=["POST"])
@@ -582,7 +793,8 @@ def refresh_coin_values_bulk():
     errored = []
     with get_db() as conn:
         rows = conn.execute(
-            f"SELECT id, denomination, design, year, variety FROM coins {where}"
+            f"SELECT id, denomination, design, year, variety, owned, owned_grade_str, country "
+            f"FROM coins {where}"
         ).fetchall()
         for row in rows:
             r = _compute_and_store_coin_value(conn, row)
