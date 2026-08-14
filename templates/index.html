@@ -282,6 +282,18 @@
     border-radius: 3px;
   }
   #ebay-modal .baseline em { color: var(--muted); font-style: normal; }
+  #ebay-modal .query-shown {
+    margin-bottom: 8px;
+    font-size: 0.8rem;
+    color: var(--muted);
+  }
+  #ebay-modal .query-shown code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: #f4f4f4;
+    padding: 1px 5px;
+    border-radius: 3px;
+    color: #333;
+  }
 
   /* Purchase-tracking row on coin cards */
   .purchase-row {
@@ -431,8 +443,25 @@
   .coin-card .variety-badge.sms { background: #d4b483; color: #3a2c14; }
 
   #coins-view { display: none; }
-  body.tab-coins #coins-view { display: block; }
-  body.tab-coins #comics-view { display: none; }
+  body.tab-coins #coins-view,
+  body.tab-miranda #coins-view,
+  body.tab-maia #coins-view { display: block; }
+  body.tab-coins #comics-view,
+  body.tab-miranda #comics-view,
+  body.tab-maia #comics-view { display: none; }
+
+  /* Coins view: no sidebar. Grid gets full width; filters ride in the top
+     row as dropdowns instead of the vertical sidebar lists they used to be. */
+  #coins-view.layout { grid-template-columns: 1fr; }
+  .filter-row select {
+    padding: 4px 6px;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    background: white;
+    font-size: 0.9rem;
+  }
+  .filter-row .filter-group { display: inline-flex; align-items: center; gap: 4px; }
+  .filter-row .filter-group .lbl { color: var(--muted); font-size: 0.8rem; }
 </style>
 </head>
 <body>
@@ -444,6 +473,8 @@
 <nav class="tabs">
   <button data-tab="comics" class="active">Comics</button>
   <button data-tab="coins">Coins</button>
+  <button data-tab="miranda">Miranda's Coins</button>
+  <button data-tab="maia">Maia's Coins</button>
 </nav>
 
 <div id="comics-view" class="layout">
@@ -471,24 +502,38 @@
 </div>
 
 <div id="coins-view" class="layout">
-  <aside>
-    <h2>Denominations</h2>
-    <ul class="pub-list" id="coin-denom-list">
-      <li class="active" data-denom="">All <span class="count" id="coin-total-count">0</span></li>
-    </ul>
-    <h2 style="margin-top:20px">Variety</h2>
-    <ul class="pub-list" id="coin-variety-list">
-      <li class="active" data-variety="">All</li>
-      <li data-variety="Business Strike">Business Strike</li>
-      <li data-variety="SMS">SMS</li>
-    </ul>
-  </aside>
-
   <main>
     <div class="filter-row">
-      <label><input type="radio" name="coin-owned-filter" value="" checked /> All</label>
-      <label><input type="radio" name="coin-owned-filter" value="1" /> Owned only</label>
-      <label><input type="radio" name="coin-owned-filter" value="0" /> Missing only</label>
+      <span class="filter-group">
+        <span class="lbl">Denomination</span>
+        <select id="coin-denom-select">
+          <option value="">All (<span id="coin-total-count-inline">0</span>)</option>
+        </select>
+      </span>
+      <span class="filter-group">
+        <span class="lbl">Variety</span>
+        <select id="coin-variety-select">
+          <option value="">All</option>
+          <option value="Business Strike">Business Strike</option>
+          <option value="SMS">SMS</option>
+          <option value="Proof">Proof</option>
+          <option value="Brilliant Uncirculated">Brilliant Uncirculated</option>
+        </select>
+      </span>
+      <span class="filter-group">
+        <span class="lbl">Country</span>
+        <select id="coin-country-select">
+          <option value="">All</option>
+        </select>
+      </span>
+      <span class="filter-group">
+        <span class="lbl">Ownership</span>
+        <select id="coin-owned-select">
+          <option value="">All</option>
+          <option value="1">Owned only</option>
+          <option value="0">Missing only</option>
+        </select>
+      </span>
       <button id="coin-refresh-owned" class="ebay-btn" style="margin-left:12px" title="Refresh eBay values for owned coins">
         Refresh owned values
       </button>
@@ -828,7 +873,8 @@
       if (!r.ok) {
         ebayBody.innerHTML = `<div class="err">${j.error || 'Search failed'}</div>`;
       } else if (!j.listings.length) {
-        ebayBody.innerHTML = `<div>No listings found for <em>${j.query}</em></div>`;
+        ebayBody.innerHTML = `<div class="query-shown">Search: <code>${j.query}</code></div>` +
+                             `<div>No listings found.</div>`;
       } else {
         // Prefer the historical median as the "good deal" baseline; if we don't
         // have enough history yet, compare against today's median (weaker signal).
@@ -857,7 +903,10 @@
           </div>
         `).join('');
 
-        ebayBody.innerHTML = `<div class="baseline">${baselineNote}</div>` + listingsHtml;
+        // Surface the exact query so odd results are easy to diagnose ("oh,
+        // that's why — the auto query missed the set keyword").
+        const queryLine = `<div class="query-shown">Search: <code>${j.query}</code></div>`;
+        ebayBody.innerHTML = queryLine + `<div class="baseline">${baselineNote}</div>` + listingsHtml;
       }
       // The /ebay endpoints now also persist the value fields and echo them back,
       // so a Search-eBay click updates the card's value row just like the ↻ button.
@@ -1050,7 +1099,10 @@
       scrollTimer = null;
     }, 150);
   }, {passive: true});
-  window.addEventListener("beforeunload", saveState);
+  // Late-bind: saveState gets reassigned further down to also persist tab
+  // and coin filters. Passing the identifier bare would capture the original
+  // (which doesn't include those fields) and clobber them on refresh.
+  window.addEventListener("beforeunload", () => saveState());
 
   // ==============================================================
   // Coins tab
@@ -1060,6 +1112,14 @@
   let currentCoinDenom = initialState.coinDenom || '';
   let currentCoinVariety = initialState.coinVariety || '';
   let currentCoinOwned = initialState.coinOwned || '';
+  let currentCoinCountry = initialState.coinCountry || '';
+
+  // Which sub-catalog the coin tabs point at. Coins tab = the 1967 set,
+  // Miranda's / Maia's tabs = the daughters' birth-year collections.
+  const TAB_TO_COLLECTION = { coins: 'main', miranda: 'miranda', maia: 'maia' };
+  function currentCoinCollection() {
+    return TAB_TO_COLLECTION[currentTab] || 'main';
+  }
 
   // Extend saveState to persist coin filters + active tab
   const _origSaveState = saveState;
@@ -1073,92 +1133,119 @@
       coinDenom: currentCoinDenom,
       coinVariety: currentCoinVariety,
       coinOwned: currentCoinOwned,
+      coinCountry: currentCoinCountry,
     }));
   };
 
   function setTab(tab) {
     currentTab = tab;
+    // Reset per-collection view state — filters, active sidebar items —
+    // when jumping to a different coin catalog, otherwise Miranda inherits
+    // whatever Country / Denomination was highlighted on Coins.
     document.body.classList.toggle('tab-coins', tab === 'coins');
+    document.body.classList.toggle('tab-miranda', tab === 'miranda');
+    document.body.classList.toggle('tab-maia', tab === 'maia');
     document.querySelectorAll('.tabs button').forEach(b => {
       b.classList.toggle('active', b.dataset.tab === tab);
     });
     saveState();
-    if (tab === 'coins') loadCoins();
+    if (tab in TAB_TO_COLLECTION) {
+      loadCoinDenominations();
+      loadCoinCountries();
+      loadCoinStats();
+      loadCoins();
+    }
   }
   document.querySelectorAll('.tabs button').forEach(b => {
     b.addEventListener('click', () => setTab(b.dataset.tab));
   });
 
   async function loadCoinStats() {
-    const r = await fetch('/api/coins/stats');
+    const r = await fetch('/api/coins/stats?collection=' + encodeURIComponent(currentCoinCollection()));
     const s = await r.json();
     document.getElementById('coin-stats').textContent = `${s.owned} / ${s.total} owned`;
   }
 
   async function loadCoinDenominations() {
-    const r = await fetch('/api/coins/denominations');
+    const r = await fetch('/api/coins/denominations?collection=' + encodeURIComponent(currentCoinCollection()));
     const data = await r.json();
-    const list = document.getElementById('coin-denom-list');
-    list.querySelectorAll("li:not([data-denom=''])").forEach(el => el.remove());
+    const sel = document.getElementById('coin-denom-select');
+    // Wipe everything but the "All" sentinel option (which owns the total count).
+    while (sel.options.length > 1) sel.remove(1);
     let total = 0;
     for (const d of data) {
       total += d.count;
-      const li = document.createElement('li');
-      li.dataset.denom = d.denomination;
-      li.innerHTML = `${d.denomination} <span class="count">${d.count}</span>`;
-      li.onclick = () => selectCoinDenom(d.denomination, li);
-      list.appendChild(li);
+      const opt = document.createElement('option');
+      opt.value = d.denomination;
+      opt.textContent = `${d.denomination} (${d.count})`;
+      sel.appendChild(opt);
     }
-    document.getElementById('coin-total-count').textContent = total;
-    // Restore persisted active denom
-    const active = document.querySelector(
-      `#coin-denom-list li[data-denom="${CSS.escape(currentCoinDenom)}"]`
-    );
-    if (active) {
-      document.querySelectorAll('#coin-denom-list li').forEach(li => li.classList.remove('active'));
-      active.classList.add('active');
+    // Update the count on the "All" option.
+    sel.options[0].innerHTML = `All (${total})`;
+    const countInline = document.getElementById('coin-total-count-inline');
+    if (countInline) countInline.textContent = total;
+    // Restore persisted selection if the option still exists in the new collection.
+    if ([...sel.options].some(o => o.value === currentCoinDenom)) {
+      sel.value = currentCoinDenom;
+    } else {
+      sel.value = '';
+      currentCoinDenom = '';
     }
   }
 
-  function selectCoinDenom(denom, el) {
-    currentCoinDenom = denom;
-    document.querySelectorAll('#coin-denom-list li').forEach(li => li.classList.remove('active'));
-    el.classList.add('active');
+  document.getElementById('coin-denom-select').addEventListener('change', function () {
+    currentCoinDenom = this.value;
     saveState();
     loadCoins();
-  }
-
-  document.querySelector("#coin-denom-list li[data-denom='']").onclick = function () {
-    selectCoinDenom('', this);
-  };
-
-  document.querySelectorAll('#coin-variety-list li').forEach(li => {
-    if (li.dataset.variety === currentCoinVariety) {
-      document.querySelectorAll('#coin-variety-list li').forEach(x => x.classList.remove('active'));
-      li.classList.add('active');
-    }
-    li.addEventListener('click', () => {
-      currentCoinVariety = li.dataset.variety;
-      document.querySelectorAll('#coin-variety-list li').forEach(x => x.classList.remove('active'));
-      li.classList.add('active');
-      saveState();
-      loadCoins();
-    });
   });
 
-  document.querySelectorAll('input[name="coin-owned-filter"]').forEach(el => {
-    if (el.value === currentCoinOwned) el.checked = true;
-    el.addEventListener('change', () => {
-      if (el.checked) currentCoinOwned = el.value;
-      saveState();
-      loadCoins();
-    });
+  const _varietySel = document.getElementById('coin-variety-select');
+  _varietySel.value = currentCoinVariety;
+  _varietySel.addEventListener('change', function () {
+    currentCoinVariety = this.value;
+    saveState();
+    loadCoins();
+  });
+
+  async function loadCoinCountries() {
+    const r = await fetch('/api/coins/countries?collection=' + encodeURIComponent(currentCoinCollection()));
+    const data = await r.json();
+    const sel = document.getElementById('coin-country-select');
+    while (sel.options.length > 1) sel.remove(1);
+    for (const c of data) {
+      const opt = document.createElement('option');
+      opt.value = c.country;
+      opt.textContent = `${c.country} (${c.count})`;
+      sel.appendChild(opt);
+    }
+    if ([...sel.options].some(o => o.value === currentCoinCountry)) {
+      sel.value = currentCoinCountry;
+    } else {
+      sel.value = '';
+      currentCoinCountry = '';
+    }
+  }
+
+  document.getElementById('coin-country-select').addEventListener('change', function () {
+    currentCoinCountry = this.value;
+    saveState();
+    loadCoins();
+  });
+
+  const _ownedSel = document.getElementById('coin-owned-select');
+  _ownedSel.value = currentCoinOwned;
+  _ownedSel.addEventListener('change', function () {
+    currentCoinOwned = this.value;
+    saveState();
+    loadCoins();
   });
 
   async function loadCoins() {
     const params = new URLSearchParams();
+    params.set('collection', currentCoinCollection());
     if (currentCoinDenom) params.set('denomination', currentCoinDenom);
     if (currentCoinVariety) params.set('variety', currentCoinVariety);
+    if (currentCoinCountry) params.set('country', currentCoinCountry);
     if (currentCoinOwned) params.set('owned', currentCoinOwned);
     const r = await fetch('/api/coins?' + params.toString());
     const data = await r.json();
@@ -1318,6 +1405,7 @@
 
     // Coins-tab init
     await loadCoinDenominations();
+    await loadCoinCountries();
     loadCoinStats();
 
     // Restore tab

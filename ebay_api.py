@@ -386,7 +386,13 @@ class eBayCoinSearch(eBayComicSearch):
         limit: int = 25,
         owned_grade_str: Optional[str] = None,
         country: Optional[str] = None,
+        raw_query: Optional[str] = None,
     ) -> List[Dict]:
+        """When `raw_query` is set, use it verbatim and skip the strict
+        title filters (denomination/design/graded/multi-coin) — that path
+        is for oddball items (multi-coin sets, foreign commemoratives) where
+        the auto-derived filters would reject legitimate matches. The year
+        check and damaged-lot rejection still apply."""
         token = self._get_token()
 
         v = (variety or "").lower()
@@ -410,7 +416,7 @@ class eBayCoinSearch(eBayComicSearch):
         # Include "PCGS NGC" in the query to bias eBay's own scoring toward
         # graded listings; the regex filter below still admits any of the
         # major grading services or numeric grades in the title.
-        query = f"{country_prefix}{year} {variety_hint}{design} {denomination} PCGS NGC"
+        query = raw_query or f"{country_prefix}{year} {variety_hint}{design} {denomination} PCGS NGC"
 
         # Choose the right category leaf so listings actually appear.
         # US coins live under 253; Canadian coins under 3410. Anything else,
@@ -456,32 +462,38 @@ class eBayCoinSearch(eBayComicSearch):
             # Year must appear in the title (rules out generic listings)
             if year_str not in listing_title:
                 continue
-            # Denomination and design must both be mentioned. Match on the
-            # last non-digit word (with 's' stripped) rather than the full
-            # phrase, so "1 Cent" matches "cent"/"cents", "1 Dollar" matches
-            # "dollar", "Flying Goose" matches "goose", "Rock Dove" matches
-            # "dove" — the way collectors actually title listings.
-            if not self._phrase_in_title(denomination, lower):
-                continue
-            if not self._phrase_in_title(design, lower):
-                continue
-            # SMS vs Business Strike gate
-            has_sms = bool(self._SMS_HINT_RE.search(listing_title))
-            if is_sms and not has_sms:
-                continue
-            if not is_sms and has_sms:
-                continue
-            # Require a grading-service marker; reject "details" or damaged
-            # slabs; reject multi-coin lots.
-            if not self._GRADED_RE.search(listing_title):
-                continue
-            if self._DAMAGED_RE.search(listing_title):
-                continue
-            if self._MULTI_RE.search(listing_title):
-                continue
-            # Apples-to-apples grade filter, when the owner has set one.
-            if owner_spec and not self._listing_matches_spec(listing_title, owner_spec):
-                continue
+            if raw_query:
+                # Loose mode for sets / oddballs. Only reject damaged listings;
+                # keep everything else the caller's query surfaced.
+                if self._DAMAGED_RE.search(listing_title):
+                    continue
+            else:
+                # Denomination and design must both be mentioned. Match on the
+                # last non-digit word (with 's' stripped) rather than the full
+                # phrase, so "1 Cent" matches "cent"/"cents", "1 Dollar" matches
+                # "dollar", "Flying Goose" matches "goose", "Rock Dove" matches
+                # "dove" — the way collectors actually title listings.
+                if not self._phrase_in_title(denomination, lower):
+                    continue
+                if not self._phrase_in_title(design, lower):
+                    continue
+                # SMS vs Business Strike gate
+                has_sms = bool(self._SMS_HINT_RE.search(listing_title))
+                if is_sms and not has_sms:
+                    continue
+                if not is_sms and has_sms:
+                    continue
+                # Require a grading-service marker; reject "details" or damaged
+                # slabs; reject multi-coin lots.
+                if not self._GRADED_RE.search(listing_title):
+                    continue
+                if self._DAMAGED_RE.search(listing_title):
+                    continue
+                if self._MULTI_RE.search(listing_title):
+                    continue
+                # Apples-to-apples grade filter, when the owner has set one.
+                if owner_spec and not self._listing_matches_spec(listing_title, owner_spec):
+                    continue
 
             if len(results) >= limit:
                 break

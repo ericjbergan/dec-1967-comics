@@ -108,7 +108,17 @@ def init_db():
             ("purchase_notes",   "TEXT"),
             ("owned_grade_str",  "TEXT"),
             ("country",          "TEXT NOT NULL DEFAULT 'US'"),
+            # Which sub-catalog a coin belongs to. 'main' = the 1967 set,
+            # 'miranda' / 'maia' = the daughters' birth-year collections
+            # (1999 and 2003). One tab per collection in the UI.
+            ("collection",       "TEXT NOT NULL DEFAULT 'main'"),
+            # Per-coin override for the eBay search query string. When set,
+            # used verbatim in place of the auto-generated query — necessary
+            # for oddball items (multi-coin sets, foreign commemoratives)
+            # whose auto query doesn't match real seller listing titles.
+            ("ebay_query",       "TEXT"),
         ])
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_coins_collection ON coins(collection)")
 
 
 def _add_columns_if_missing(conn, table: str, columns: list) -> None:
@@ -511,15 +521,20 @@ def list_coins():
     denomination = request.args.get("denomination", "").strip()
     variety = request.args.get("variety", "").strip()
     owned = request.args.get("owned", "").strip().lower()
+    country = request.args.get("country", "").strip()
+    collection = request.args.get("collection", "main").strip() or "main"
 
-    sql = "SELECT * FROM coins WHERE 1=1"
-    params = []
+    sql = "SELECT * FROM coins WHERE collection = ?"
+    params = [collection]
     if denomination:
         sql += " AND denomination = ? COLLATE NOCASE"
         params.append(denomination)
     if variety:
         sql += " AND variety = ? COLLATE NOCASE"
         params.append(variety)
+    if country:
+        sql += " AND country = ? COLLATE NOCASE"
+        params.append(country)
     if owned in ("1", "true", "yes"):
         sql += " AND owned = 1"
     elif owned in ("0", "false", "no"):
@@ -540,19 +555,39 @@ def list_coins():
 
 @app.route("/api/coins/denominations")
 def coin_denominations():
+    collection = request.args.get("collection", "main").strip() or "main"
     with get_db() as conn:
         rows = conn.execute(
             "SELECT denomination, COUNT(*) AS n FROM coins "
-            "GROUP BY denomination ORDER BY MIN(id)"
+            "WHERE collection = ? "
+            "GROUP BY denomination ORDER BY MIN(id)",
+            (collection,),
         ).fetchall()
     return jsonify([{"denomination": r["denomination"], "count": r["n"]} for r in rows])
 
 
+@app.route("/api/coins/countries")
+def coin_countries():
+    """Distinct countries within a collection, most-common first."""
+    collection = request.args.get("collection", "main").strip() or "main"
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT country, COUNT(*) AS n FROM coins "
+            "WHERE collection = ? "
+            "GROUP BY country ORDER BY n DESC, country",
+            (collection,),
+        ).fetchall()
+    return jsonify([{"country": r["country"], "count": r["n"]} for r in rows])
+
+
 @app.route("/api/coins/stats")
 def coin_stats():
+    collection = request.args.get("collection", "main").strip() or "main"
     with get_db() as conn:
         row = conn.execute(
-            "SELECT COUNT(*) AS total, SUM(owned) AS owned FROM coins"
+            "SELECT COUNT(*) AS total, SUM(owned) AS owned FROM coins "
+            "WHERE collection = ?",
+            (collection,),
         ).fetchone()
     return jsonify({"total": row["total"], "owned": row["owned"] or 0})
 
@@ -669,7 +704,15 @@ def delete_coin_image(coin_id):
 
 
 def _coin_ebay_query(row):
-    """Human-readable search string shown in the modal header."""
+    """Human-readable search string shown in the modal header.
+
+    If the coin has an ebay_query override set, it wins verbatim — the
+    auto-generated query is a decent default for common single coins but
+    doesn't handle multi-coin sets, foreign commemoratives, or anything
+    whose formal description doesn't match how sellers write their titles.
+    """
+    if "ebay_query" in row.keys() and row["ebay_query"]:
+        return row["ebay_query"]
     country = (row["country"] if "country" in row.keys() else "US") or "US"
     prefix = "" if country == "US" else f"{country} "
     v = (row["variety"] or "").lower()
@@ -689,7 +732,7 @@ def coin_ebay(coin_id):
         return jsonify({"error": "eBay credentials not configured"}), 503
     with get_db() as conn:
         row = conn.execute(
-            "SELECT id, denomination, design, year, variety, owned, owned_grade_str, country "
+            "SELECT id, denomination, design, year, variety, owned, owned_grade_str, country, ebay_query "
             "FROM coins WHERE id = ?",
             (coin_id,),
         ).fetchone()
@@ -704,6 +747,7 @@ def coin_ebay(coin_id):
                 limit=25,
                 owned_grade_str=row["owned_grade_str"] if row["owned"] else None,
                 country=row["country"] if "country" in row.keys() else None,
+                raw_query=row["ebay_query"] if "ebay_query" in row.keys() else None,
             )
         except Exception as e:
             return jsonify({"error": str(e)}), 502
@@ -734,6 +778,9 @@ def _compute_and_store_coin_value(conn, row, listings=None):
                     else None
                 ),
                 country=row["country"] if "country" in row.keys() else None,
+                raw_query=(
+                    row["ebay_query"] if "ebay_query" in row.keys() else None
+                ),
             )
         except Exception as e:
             return {"error": str(e)}
@@ -769,7 +816,7 @@ def refresh_coin_value(coin_id):
         return jsonify({"error": "eBay credentials not configured"}), 503
     with get_db() as conn:
         row = conn.execute(
-            "SELECT id, denomination, design, year, variety, owned, owned_grade_str, country "
+            "SELECT id, denomination, design, year, variety, owned, owned_grade_str, country, ebay_query "
             "FROM coins WHERE id = ?",
             (coin_id,),
         ).fetchone()
@@ -793,7 +840,7 @@ def refresh_coin_values_bulk():
     errored = []
     with get_db() as conn:
         rows = conn.execute(
-            f"SELECT id, denomination, design, year, variety, owned, owned_grade_str, country "
+            f"SELECT id, denomination, design, year, variety, owned, owned_grade_str, country, ebay_query "
             f"FROM coins {where}"
         ).fetchall()
         for row in rows:
