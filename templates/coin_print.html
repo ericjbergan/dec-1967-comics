@@ -1,0 +1,113 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>{{ title }} — Print</title>
+  <style>
+    body {
+      font-family: Georgia, 'Times New Roman', serif;
+      color: #222;
+      max-width: 850px;
+      margin: 30px auto;
+      padding: 0 20px;
+    }
+    h1 {
+      font-size: 1.4rem;
+      margin: 0 0 4px;
+    }
+    .meta {
+      color: #777;
+      font-size: 0.85rem;
+      margin-bottom: 20px;
+    }
+    .toolbar {
+      margin-bottom: 20px;
+    }
+    .toolbar button {
+      padding: 6px 14px;
+      font-size: 0.9rem;
+      background: #345;
+      color: white;
+      border: none;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    thead th {
+      text-align: left;
+      border-bottom: 2px solid #444;
+      padding: 6px 8px;
+      font-size: 0.85rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    tbody td {
+      padding: 6px 8px;
+      border-bottom: 1px solid #ddd;
+      vertical-align: top;
+    }
+    .num { text-align: right; white-space: nowrap; }
+    .muted { color: #999; }
+    tfoot td {
+      padding: 8px;
+      font-weight: bold;
+      border-top: 2px solid #444;
+    }
+
+    @media print {
+      body { margin: 0; padding: 20px; max-width: none; }
+      .toolbar { display: none; }
+      thead { display: table-header-group; }
+    }
+  </style>
+</head>
+<body>
+
+  <h1>{{ title }}</h1>
+  <div class="meta">
+    {{ total_rows }} coin{% if total_rows != 1 %}s{% endif %}
+    {% if counted < total_rows %}
+      &nbsp;·&nbsp; {{ counted }} with recorded purchase price
+    {% endif %}
+  </div>
+
+  <div class="toolbar">
+    <button onclick="window.print()">Print</button>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Description</th>
+        <th class="num">Paid</th>
+        <th>Date</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for it in items %}
+      <tr>
+        <td>{{ it.description }}</td>
+        <td class="num">
+          {% if it.paid is not none %}${{ '%.2f'|format(it.paid) }}{% else %}<span class="muted">—</span>{% endif %}
+        </td>
+        <td>
+          {% if it.date %}{{ it.date }}{% else %}<span class="muted">—</span>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td>Total ({{ counted }} coins with recorded prices)</td>
+        <td class="num">${{ '%.2f'|format(total_paid) }}</td>
+        <td></td>
+      </tr>
+    </tfoot>
+  </table>
+
+</body>
+</html>

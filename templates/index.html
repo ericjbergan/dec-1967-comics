@@ -537,6 +537,9 @@
       <button id="coin-refresh-owned" class="ebay-btn" style="margin-left:12px" title="Refresh eBay values for owned coins">
         Refresh owned values
       </button>
+      <button id="coin-print" class="ebay-btn" title="Open a printable one-page list of this collection">
+        Print list
+      </button>
       <span class="stats" id="coin-stats"></span>
     </div>
     <div id="coin-results" class="grid"></div>
@@ -1368,6 +1371,10 @@
     }
     return card;
   }
+
+  document.getElementById('coin-print').addEventListener('click', () => {
+    window.open('/coins/print?collection=' + encodeURIComponent(currentCoinCollection()), '_blank');
+  });
 
   document.getElementById('coin-refresh-owned').addEventListener('click', async (e) => {
     const btn = e.currentTarget;

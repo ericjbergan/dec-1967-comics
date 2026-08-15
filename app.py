@@ -858,6 +858,59 @@ def refresh_coin_values_bulk():
     })
 
 
+COLLECTION_TITLES = {
+    "main":    "1967 Coin Set",
+    "miranda": "Miranda's Coins",
+    "maia":    "Maia's Coins",
+}
+
+
+@app.route("/coins/print")
+def print_coin_list():
+    """Printable one-page summary of a coin collection — description, paid,
+    date. Sorted by year, then country, then id. Opens in a new tab; user
+    triggers Ctrl+P from there. `@media print` hides the header controls."""
+    collection = request.args.get("collection", "main").strip() or "main"
+    title = COLLECTION_TITLES.get(collection, collection)
+
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT id, year, mint_mark, denomination, design, country, "
+            "       purchase_price, purchase_date "
+            "FROM coins WHERE collection = ? "
+            "ORDER BY year, country COLLATE NOCASE, id",
+            (collection,),
+        ).fetchall()
+
+    def describe(r):
+        mm = f"-{r['mint_mark']}" if r["mint_mark"] else ""
+        country = r["country"] or ""
+        denom = r["denomination"] or ""
+        design = r["design"] or ""
+        return f"{r['year']}{mm} {country} {denom} — {design}".strip()
+
+    total_paid = sum((r["purchase_price"] or 0) for r in rows)
+    counted = sum(1 for r in rows if r["purchase_price"] is not None)
+
+    items = [
+        {
+            "description": describe(r),
+            "paid": r["purchase_price"],
+            "date": r["purchase_date"],
+        }
+        for r in rows
+    ]
+
+    return render_template(
+        "coin_print.html",
+        title=title,
+        items=items,
+        total_paid=total_paid,
+        counted=counted,
+        total_rows=len(rows),
+    )
+
+
 @app.route("/coin-images/<path:filename>")
 def coin_image(filename):
     return send_from_directory(COIN_IMAGES_DIR, filename)
