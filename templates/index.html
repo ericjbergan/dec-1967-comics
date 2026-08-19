@@ -450,6 +450,66 @@
   body.tab-miranda #comics-view,
   body.tab-maia #comics-view { display: none; }
 
+  #priceguide-view { display: none; padding: 24px; }
+  body.tab-priceguide #priceguide-view { display: block; }
+  body.tab-priceguide #comics-view,
+  body.tab-priceguide #coins-view { display: none; }
+
+  #priceguide-view h2 {
+    margin: 24px 0 8px;
+    font-size: 1.15rem;
+    color: var(--accent);
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 4px;
+  }
+  #priceguide-view h2:first-of-type { margin-top: 0; }
+  #priceguide-view .pg-intro {
+    color: var(--muted);
+    font-size: 0.9rem;
+    max-width: 780px;
+    line-height: 1.5;
+    margin-bottom: 16px;
+  }
+  #priceguide-view .pg-note {
+    color: var(--muted);
+    font-size: 0.82rem;
+    margin: 4px 0 12px;
+    font-style: italic;
+  }
+  #priceguide-view table {
+    border-collapse: collapse;
+    background: var(--panel);
+    font-size: 0.88rem;
+    margin-bottom: 8px;
+    width: auto;
+  }
+  #priceguide-view th, #priceguide-view td {
+    border: 1px solid var(--border);
+    padding: 6px 10px;
+    text-align: right;
+    white-space: nowrap;
+  }
+  #priceguide-view th {
+    background: #efe9d8;
+    font-weight: 600;
+  }
+  #priceguide-view td:first-child, #priceguide-view th:first-child {
+    text-align: left;
+    background: #f7f3e6;
+    font-weight: 500;
+  }
+  #priceguide-view .pg-footer {
+    margin-top: 24px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--border);
+    color: var(--muted);
+    font-size: 0.82rem;
+    max-width: 780px;
+    line-height: 1.5;
+  }
+
   /* Coins view: no sidebar. Grid gets full width; filters ride in the top
      row as dropdowns instead of the vertical sidebar lists they used to be. */
   #coins-view.layout { grid-template-columns: 1fr; }
@@ -475,6 +535,7 @@
   <button data-tab="coins">Coins</button>
   <button data-tab="miranda">Miranda's Coins</button>
   <button data-tab="maia">Maia's Coins</button>
+  <button data-tab="priceguide">Price Guide</button>
 </nav>
 
 <div id="comics-view" class="layout">
@@ -545,6 +606,55 @@
     <div id="coin-results" class="grid"></div>
     <div id="coin-empty" class="empty" style="display:none">No coins matching that filter.</div>
   </main>
+</div>
+
+<div id="priceguide-view">
+  <p class="pg-intro">
+    Quick-reference retail ranges for the <strong>1967 US coins</strong> in the Coins tab —
+    Lincoln cent, Jefferson nickel, Roosevelt dime, Washington quarter, Kennedy half —
+    in typical PCGS/NGC slabs. Values are ballpark eBay/retail dealer prices.
+    <strong>Verify against the PCGS Price Guide or recent eBay sold comps</strong>
+    before any high-dollar buy or sale.
+  </p>
+
+  <h2>1967 Business Strike (RD for cent)</h2>
+  <p class="pg-note">Circulation-strike 1967 issues. Copper cent priced as Red (RD); RB knocks off ~40%, BN more. 1967 Kennedy Half is 40% silver so it carries a bullion floor.</p>
+  <table>
+    <thead>
+      <tr><th>Denomination</th><th>MS64</th><th>MS65</th><th>MS66</th><th>MS67</th><th>MS68</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Lincoln Cent</td><td>$1–3</td><td>$3–6</td><td>$8–20</td><td>$25–70</td><td>$300+</td></tr>
+      <tr><td>Jefferson Nickel</td><td>$3–6</td><td>$5–12</td><td>$15–30</td><td>$60–150</td><td>$400+</td></tr>
+      <tr><td>Roosevelt Dime</td><td>$3–6</td><td>$5–12</td><td>$12–25</td><td>$35–90</td><td>$250+</td></tr>
+      <tr><td>Washington Quarter</td><td>$5–10</td><td>$8–18</td><td>$18–40</td><td>$65–160</td><td>$500+</td></tr>
+      <tr><td>Kennedy Half (40% Ag)</td><td>$15–25</td><td>$20–35</td><td>$30–60</td><td>$100–250</td><td>$600+</td></tr>
+    </tbody>
+  </table>
+
+  <h2>1967 SMS (Special Mint Set)</h2>
+  <p class="pg-note">Cameo (CAM) is common — MS66 CAM is often the mode of the pop report. Deep Cameo / Ultra Cameo (DCAM / UCAM) is where scarcity — and price — really moves. PCGS labels these SP not MS.</p>
+  <table>
+    <thead>
+      <tr><th>Denomination</th><th>MS66 CAM</th><th>MS67 CAM</th><th>MS66 DCAM</th><th>MS67 DCAM</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Lincoln Cent (RD)</td><td>$25–40</td><td>$60–120</td><td>$200–400</td><td>$400–800</td></tr>
+      <tr><td>Jefferson Nickel</td><td>$20–35</td><td>$50–100</td><td>$100–200</td><td>$250–500</td></tr>
+      <tr><td>Roosevelt Dime</td><td>$25–40</td><td>$60–120</td><td>$150–300</td><td>$400–700</td></tr>
+      <tr><td>Washington Quarter</td><td>$30–50</td><td>$80–150</td><td>$200–400</td><td>$500–900</td></tr>
+      <tr><td>Kennedy Half (40% Ag)</td><td>$35–60</td><td>$100–200</td><td>$250–500</td><td>$600–1200</td></tr>
+    </tbody>
+  </table>
+
+  <div class="pg-footer">
+    <strong>How to read this:</strong> ranges reflect typical PCGS-graded eBay retail
+    (NGC often trades 10–20% lower on the same tier). CAC-stickered examples add a
+    meaningful premium. Every jump MS66 → MS67 → MS68 tends to multiply price by 2–5×,
+    so a coin one grade point off the top of this table can be worth 10× the max shown.
+    Watch out for "toned" or "colorful" premium listings — subjective market, can
+    outrun guide values dramatically.
+  </div>
 </div>
 
 <div id="ebay-modal" role="dialog" aria-modal="true" aria-labelledby="ebay-title">
@@ -1148,6 +1258,7 @@
     document.body.classList.toggle('tab-coins', tab === 'coins');
     document.body.classList.toggle('tab-miranda', tab === 'miranda');
     document.body.classList.toggle('tab-maia', tab === 'maia');
+    document.body.classList.toggle('tab-priceguide', tab === 'priceguide');
     document.querySelectorAll('.tabs button').forEach(b => {
       b.classList.toggle('active', b.dataset.tab === tab);
     });
