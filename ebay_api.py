@@ -291,6 +291,55 @@ class eBayCoinSearch(eBayComicSearch):
         r"\d+\s*pcs?\b|mixed\s+lot)\b",
         re.IGNORECASE,
     )
+    # Reject paper-money listings when the coin/note share a denomination
+    # (Italy 500 Lire, Netherlands 25 Cent, USSR 1 Ruble all have banknote
+    # counterparts that would otherwise flood a coin search). "P#146b" and
+    # "Pick 146" style catalog refs are the giveaway on foreign notes.
+    _BANKNOTE_RE = re.compile(
+        r"(?:\b(?:banknote|bank\s*note|paper\s*money|pick|billet)\b"
+        r"|\bp[#\-\s]?\d+[a-z]?\b"
+        # Fayette catalog for French banknotes: F.61, Fay-61a, Fayette:61.5, etc.
+        r"|\b(?:fayette|fay|f)\s*[#\-.:\s]\s*\d+[a-z]?\b"
+        # Specific print date on the note: 1967-05-05, 5-5-1967, 5.5.67 etc.
+        # (coins never carry a day-precision date)
+        r"|\b\d{4}[-./]\d{1,2}[-./]\d{1,2}\b"
+        r"|\b\d{1,2}[-./]\d{1,2}[-./]\d{2,4}\b)",
+        re.IGNORECASE,
+    )
+    # Country synonyms accepted as a "the listing is about this country"
+    # marker in world mode. Deliberately excludes language adjectives
+    # ("french", "german", "italian", "dutch", "english") — those turn up in
+    # unrelated listings that describe the LANGUAGE on the coin, not its
+    # country of issue (e.g. Belgian coins with "French text" leaking into
+    # France results).
+    _COUNTRY_SYNONYMS = {
+        "ireland": ["ireland", "irish", "eire", "éire"],
+        "france": ["france", "francaise", "française", "républicaine", "republique francaise"],
+        "italy": ["italy", "italia", "italiana", "repubblica italiana"],
+        "germany": ["germany", "deutsche", "deutschland", "brd", "ddr"],
+        "netherlands": ["netherlands", "nederland", "holland", "juliana"],
+        "switzerland": ["switzerland", "swiss", "helvetia", "schweiz", "suisse", "confoederatio"],
+        "japan": ["japan", "japanese", "nippon", "showa"],
+        "vatican": ["vatican", "vaticano", "citta del vaticano", "paul vi"],
+        "israel": ["israel", "israeli"],
+        "south africa": ["south africa", "suid afrika", "suid-afrika", "krugerrand"],
+        "mexico": ["mexico", "mexicano", "mexicana", "estados unidos mexicanos"],
+        "uk": ["uk", "britain", "british", "england", "great britain"],
+        "new zealand": ["new zealand", "nz"],
+        "australia": ["australia", "australian", "aussie"],
+        "ussr": ["ussr", "soviet", "cccp", "russia", "russian"],
+    }
+    # Cross-country denomination conflicts. If country=X and any of these
+    # tokens appear in the listing title, treat it as a different country's
+    # coin and reject. Most useful for franc / lira / mark countries that
+    # share denomination names with sibling issuers.
+    _COUNTRY_EXCLUDES = {
+        "italy": ["vatican", "vaticano", "san marino", "somalia"],
+        "vatican": ["san marino", "somalia"],
+        "france": ["belgium", "belgique", "belgian", "luxembourg", "swiss", "switzerland"],
+        "switzerland": ["france", "belgium", "belgique"],
+    }
+
     _SMS_HINT_RE = re.compile(
         r"\b(?:sms|special\s+mint\s+set)\b",
         re.IGNORECASE,
@@ -352,6 +401,39 @@ class eBayCoinSearch(eBayComicSearch):
         stem = words[-1].rstrip("s")
         return bool(stem) and stem in lower_title
 
+    # Pre-decimal and other world denominations where a plain last-word match
+    # collides across siblings ("3 Pence" and "6 Pence" both contain "pence").
+    # Map the raw denomination string to the substrings that would legitimately
+    # appear in an eBay title for that specific coin.
+    _WORLD_DENOM_SYNONYMS = {
+        "1/2 penny": ["1/2 penny", "half penny", "halfpenny", "1/2d"],
+        "1 penny": ["1 penny", "one penny", "1d "],
+        "3 pence": ["3 pence", "threepence", "three pence", "3d "],
+        "6 pence": ["6 pence", "sixpence", "six pence", "6d "],
+        "1 shilling": ["1 shilling", "one shilling", "1/-", "1s "],
+        "2 shillings": ["2 shillings", "two shillings", "florin", "2/-"],
+        "half crown": ["half crown", "halfcrown", "half-crown", "2/6"],
+    }
+
+    @classmethod
+    def _world_denom_in_title(cls, denom: str, lower_title: str) -> bool:
+        """Stricter denomination gate for non-US/Canada coins.
+
+        Requires the specific denomination (e.g. '3 pence') to appear rather
+        than just the trailing word ('pence'), so the '3 Pence' row doesn't
+        eat every 6 Pence listing. Falls back to the digits-preserved form
+        of the denomination for anything not in the synonym table."""
+        d = (denom or "").lower().strip()
+        if not d:
+            return True
+        needles = cls._WORLD_DENOM_SYNONYMS.get(d)
+        if needles is None:
+            # Default: require the raw denomination string as a substring.
+            # This keeps '10 Rappen', '500 Lire', '10 Lirot', 'Krugerrand',
+            # 'Half Crown' etc. working with a single check.
+            needles = [d]
+        return any(n in lower_title for n in needles)
+
     @classmethod
     def _listing_matches_spec(cls, title: str, spec: Dict) -> bool:
         """Return True if the listing is 'equal or better' than the owner's spec.
@@ -411,12 +493,25 @@ class eBayCoinSearch(eBayComicSearch):
         # the right coinage — otherwise "1967 Rock Dove Cent" collides
         # heavily with unrelated listings and misses the Canadian centennial.
         country_prefix = ""
-        if country and country.lower() not in ("us", "usa", "united states"):
+        cl = (country or "").lower()
+        if country and cl not in ("us", "usa", "united states"):
             country_prefix = f"{country} "
-        # Include "PCGS NGC" in the query to bias eBay's own scoring toward
-        # graded listings; the regex filter below still admits any of the
-        # major grading services or numeric grades in the title.
-        query = raw_query or f"{country_prefix}{year} {variety_hint}{design} {denomination} PCGS NGC"
+        # "World mode" covers everything outside US/Canada, where the coinage
+        # is overwhelmingly raw (not slabbed) and eBay titles rarely include
+        # the design name — a typical Irish 3d listing reads "IRELAND 3 PENCE
+        # 1967" with no "Hare" and no PCGS/NGC. Requiring either would filter
+        # every legit hit out. World mode uses a simpler query and skips the
+        # design/graded/SMS post-filters.
+        is_world = bool(country) and cl not in ("us", "usa", "united states", "canada")
+        if raw_query:
+            query = raw_query
+        elif is_world:
+            query = f"{country_prefix}{year} {denomination}"
+        else:
+            # Include "PCGS NGC" to bias eBay's own scoring toward graded
+            # listings; the regex filter below still admits any of the major
+            # grading services or numeric grades in the title.
+            query = f"{country_prefix}{year} {variety_hint}{design} {denomination} PCGS NGC"
 
         # Choose the right category leaf so listings actually appear.
         # US coins live under 253; Canadian coins under 3410. Anything else,
@@ -466,6 +561,26 @@ class eBayCoinSearch(eBayComicSearch):
                 # Loose mode for sets / oddballs. Only reject damaged listings;
                 # keep everything else the caller's query surfaced.
                 if self._DAMAGED_RE.search(listing_title):
+                    continue
+            elif is_world:
+                # Non-US/Canada coins are usually raw and titled without the
+                # design name. Require denomination + year + country, reject
+                # damaged/multi/banknote/sibling-country lots, skip the
+                # graded/design/SMS gates.
+                if not self._world_denom_in_title(denomination, lower):
+                    continue
+                if country:
+                    needles = self._COUNTRY_SYNONYMS.get(country.lower(), [country.lower()])
+                    if not any(n in lower for n in needles):
+                        continue
+                    excludes = self._COUNTRY_EXCLUDES.get(country.lower(), [])
+                    if any(x in lower for x in excludes):
+                        continue
+                if self._DAMAGED_RE.search(listing_title):
+                    continue
+                if self._MULTI_RE.search(listing_title):
+                    continue
+                if self._BANKNOTE_RE.search(listing_title):
                     continue
             else:
                 # Denomination and design must both be mentioned. Match on the
