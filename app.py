@@ -117,6 +117,11 @@ def init_db():
             # for oddball items (multi-coin sets, foreign commemoratives)
             # whose auto query doesn't match real seller listing titles.
             ("ebay_query",       "TEXT"),
+            # Hand-entered prices from completed sales. Refreshes never touch
+            # these; the printout shows them in place of the live value.
+            ("sold_low",         "REAL"),
+            ("sold_high",        "REAL"),
+            ("sold_notes",       "TEXT"),
         ])
         conn.execute("CREATE INDEX IF NOT EXISTS idx_coins_collection ON coins(collection)")
 
@@ -516,6 +521,13 @@ def refresh_values_bulk():
 # Coins
 # ---------------------------------------------------------------------------
 
+# Shared by the coin tabs and the printout so both list coins in the same order.
+COIN_ORDER_BY = (
+    "ORDER BY year, country COLLATE NOCASE, denomination COLLATE NOCASE, "
+    "design COLLATE NOCASE, mint_mark, variety, id"
+)
+
+
 @app.route("/api/coins")
 def list_coins():
     denomination = request.args.get("denomination", "").strip()
@@ -539,7 +551,7 @@ def list_coins():
         sql += " AND owned = 1"
     elif owned in ("0", "false", "no"):
         sql += " AND owned = 0"
-    sql += " ORDER BY id"
+    sql += " " + COIN_ORDER_BY
 
     with get_db() as conn:
         rows = conn.execute(sql, params).fetchall()
@@ -868,7 +880,8 @@ COLLECTION_TITLES = {
 @app.route("/coins/print")
 def print_coin_list():
     """Printable one-page summary of a coin collection — description, paid,
-    date. Sorted by year, then country, then id. Opens in a new tab; user
+    eBay completed value, and a live value only where there is no completed
+    one. Sorted by year, country, then coin. Opens in a new tab; user
     triggers Ctrl+P from there. `@media print` hides the header controls."""
     collection = request.args.get("collection", "main").strip() or "main"
     title = COLLECTION_TITLES.get(collection, collection)
@@ -876,27 +889,48 @@ def print_coin_list():
     with get_db() as conn:
         rows = conn.execute(
             "SELECT id, year, mint_mark, denomination, design, country, "
-            "       purchase_price, purchase_date "
+            "       purchase_price, owned, owned_grade_str, "
+            "       value_low, value_median, value_updated, sold_low, sold_high "
             "FROM coins WHERE collection = ? "
-            "ORDER BY year, country COLLATE NOCASE, id",
+            + COIN_ORDER_BY,
             (collection,),
         ).fetchall()
+
+    def sold(r):
+        """(low, high) from completed listings. Entered by hand only; the eBay
+        refresh never touches these."""
+        if r["sold_low"] is not None and r["sold_high"] is not None:
+            return r["sold_low"], r["sold_high"]
+        return None
+
+    def live(r):
+        """(low, typical) asking prices, only when there's no completed value."""
+        if sold(r) is None and r["value_median"] is not None:
+            return r["value_low"], r["value_median"]
+        return None
 
     def describe(r):
         mm = f"-{r['mint_mark']}" if r["mint_mark"] else ""
         country = r["country"] or ""
         denom = r["denomination"] or ""
         design = r["design"] or ""
-        return f"{r['year']}{mm} {country} {denom} — {design}".strip()
+        slab = f" [Slabbed: {r['owned_grade_str']}]" if r["owned_grade_str"] else ""
+        return f"{r['year']}{mm} {country} {denom} — {design}{slab}".strip()
 
     total_paid = sum((r["purchase_price"] or 0) for r in rows)
     counted = sum(1 for r in rows if r["purchase_price"] is not None)
+    # Value totals cover owned coins only: midpoint of the completed range,
+    # or the typical live price where there's no completed value.
+    sold_values = [sum(sold(r)) / 2 for r in rows if r["owned"] and sold(r)]
+    live_values = [live(r)[1] for r in rows if r["owned"] and live(r)]
+    checked = sorted(r["value_updated"] for r in rows if live(r) and r["value_updated"])
 
     items = [
         {
             "description": describe(r),
             "paid": r["purchase_price"],
-            "date": r["purchase_date"],
+            "sold": sold(r),
+            "live": live(r),
         }
         for r in rows
     ]
@@ -908,6 +942,13 @@ def print_coin_list():
         total_paid=total_paid,
         counted=counted,
         total_rows=len(rows),
+        total_sold=sum(sold_values),
+        count_sold=len(sold_values),
+        total_live=sum(live_values),
+        count_live=len(live_values),
+        any_sold=any(it["sold"] for it in items),
+        checked_from=checked[0] if checked else None,
+        checked_to=checked[-1] if checked else None,
     )
 
 

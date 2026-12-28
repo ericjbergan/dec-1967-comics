@@ -1420,6 +1420,9 @@
       </label>
       <div class="grade-row" style="${coin.owned ? '' : 'display:none'}">${formatGradeRow(coin)}</div>
       <div class="value-row">${formatValueRow(coin)}</div>
+      ${coin.sold_low != null && coin.sold_high != null
+        ? `<div class="value-row sold-row"><span>Sold: <span class="amount">$${coin.sold_low.toFixed(2)}</span>–<span class="amount">$${coin.sold_high.toFixed(2)}</span></span></div>`
+        : ''}
       <div class="purchase-row">${formatPurchaseRow(coin)}</div>
       <button class="ebay-btn">Search eBay</button>
     `;

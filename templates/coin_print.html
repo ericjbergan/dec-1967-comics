@@ -1,3 +1,6 @@
+{%- macro price_range(r) -%}
+{% if r %}${{ '%.2f'|format(r[0]) }}{% if r[1] != r[0] %} – ${{ '%.2f'|format(r[1]) }}{% endif %}{% else %}<span class="muted">—</span>{% endif %}
+{%- endmacro -%}
 <!doctype html>
 <html>
 <head>
@@ -52,11 +55,15 @@
     }
     .num { text-align: right; white-space: nowrap; }
     .muted { color: #999; }
+    /* Keep the totals at the end instead of repeating on every page. */
+    tfoot { display: table-row-group; }
     tfoot td {
       padding: 8px;
       font-weight: bold;
-      border-top: 2px solid #444;
+      vertical-align: top;
     }
+    tfoot tr:first-child td { border-top: 2px solid #444; }
+    tfoot tr { break-inside: avoid; }
 
     @media print {
       body { margin: 0; padding: 20px; max-width: none; }
@@ -73,6 +80,12 @@
     {% if counted < total_rows %}
       &nbsp;·&nbsp; {{ counted }} with recorded purchase price
     {% endif %}
+    {% if any_sold %}
+      <br>Completed: range of completed eBay sales, including shipping
+    {% endif %}
+    {% if checked_to %}
+      <br>Live: lowest – typical low-end asking price, shown only when there is no completed value; checked {{ checked_from }}{% if checked_from != checked_to %} to {{ checked_to }}{% endif %}
+    {% endif %}
   </div>
 
   <div class="toolbar">
@@ -84,7 +97,8 @@
       <tr>
         <th>Description</th>
         <th class="num">Paid</th>
-        <th>Date</th>
+        <th class="num">eBay<br>completed</th>
+        <th class="num">eBay<br>live</th>
       </tr>
     </thead>
     <tbody>
@@ -94,9 +108,8 @@
         <td class="num">
           {% if it.paid is not none %}${{ '%.2f'|format(it.paid) }}{% else %}<span class="muted">—</span>{% endif %}
         </td>
-        <td>
-          {% if it.date %}{{ it.date }}{% else %}<span class="muted">—</span>{% endif %}
-        </td>
+        <td class="num">{{ price_range(it.sold) }}</td>
+        <td class="num">{{ price_range(it.live) }}</td>
       </tr>
       {% endfor %}
     </tbody>
@@ -104,7 +117,14 @@
       <tr>
         <td>Total ({{ counted }} coins with recorded prices)</td>
         <td class="num">${{ '%.2f'|format(total_paid) }}</td>
+        <td class="num">${{ '%.2f'|format(total_sold) }}<br>({{ count_sold }} owned)</td>
+        <td class="num">${{ '%.2f'|format(total_live) }}<br>({{ count_live }} owned)</td>
+      </tr>
+      <tr>
+        <td>Total eBay value, completed + live ({{ count_sold + count_live }} owned)</td>
         <td></td>
+        <td></td>
+        <td class="num">${{ '%.2f'|format(total_sold + total_live) }}</td>
       </tr>
     </tfoot>
   </table>
