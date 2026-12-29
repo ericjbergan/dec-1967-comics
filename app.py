@@ -888,7 +888,7 @@ def print_coin_list():
 
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT id, year, mint_mark, denomination, design, country, "
+            "SELECT id, year, mint_mark, denomination, design, country, variety, composition, "
             "       purchase_price, owned, owned_grade_str, "
             "       value_low, value_median, value_updated, sold_low, sold_high "
             "FROM coins WHERE collection = ? "
@@ -915,7 +915,13 @@ def print_coin_list():
         denom = r["denomination"] or ""
         design = r["design"] or ""
         slab = f" [Slabbed: {r['owned_grade_str']}]" if r["owned_grade_str"] else ""
-        return f"{r['year']}{mm} {country} {denom} — {design}{slab}".strip()
+        # Proofs are worth more than regular strikes, and silver proofs more
+        # than clad ones. Skipped where the design text already says "proof".
+        proof = ""
+        if r["variety"] == "Proof" and "proof" not in design.lower():
+            silver = (r["composition"] or "").lower().startswith(("silver", "sterling"))
+            proof = " (Silver Proof)" if silver else " (Proof)"
+        return f"{r['year']}{mm} {country} {denom} — {design}{proof}{slab}".strip()
 
     total_paid = sum((r["purchase_price"] or 0) for r in rows)
     counted = sum(1 for r in rows if r["purchase_price"] is not None)
